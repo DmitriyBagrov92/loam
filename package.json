@@ -1,0 +1,36 @@
+{
+  "name": "dev.loam.ground",
+  "version": "0.1.0",
+  "displayName": "Loam — diggable ground",
+  "description": "Diggable voxel ground for Unity: a density grid meshed smooth (surface nets, relaxed), dug, scooped and blasted, with soil that slides to its angle of repose, loose grains that fly and settle, and pieces that break off and fall.",
+  "unity": "6000.0",
+  "license": "MIT",
+  "keywords": [
+    "voxel",
+    "terrain",
+    "digging",
+    "destructible",
+    "soil",
+    "surface nets"
+  ],
+  "dependencies": {
+    "com.unity.burst": "1.8.0",
+    "com.unity.collections": "2.1.0",
+    "com.unity.mathematics": "1.2.0"
+  },
+  "documentationUrl": "https://github.com/DmitriyBagrov92/loam#readme",
+  "changelogUrl": "https://github.com/DmitriyBagrov92/loam/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/DmitriyBagrov92/loam/blob/main/LICENSE.md",
+  "samples": [
+    {
+      "displayName": "Quarry",
+      "description": "A hill of soil over clay over rock to dig and blast; the soil left hanging slumps.",
+      "path": "Samples~/Quarry"
+    },
+    {
+      "displayName": "Water On Ground",
+      "description": "The bridge to the water package Rill (needs dev.rill.water): the voxel grid as its ground.",
+      "path": "Samples~/WaterOnGround"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Loam.Runtime",
+  "rootNamespace": "Loam",
+  "references": [
+    "Unity.Burst",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "allowUnsafeCode": true,
+  "autoReferenced": true
+}
