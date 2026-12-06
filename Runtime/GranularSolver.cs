@@ -1,6 +1,7 @@
 using System;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
@@ -34,6 +35,41 @@ namespace Loam
         /// <summary>How it looks (<see cref="LookIntact"/>, <see cref="LookTurf"/>); 0 = loose spoil.</summary>
         public byte Look;
         public byte Dead;       // 1 = remove, 2 = absorbed (deposit queued)
+        /// <summary>
+        /// How many grains' worth of ground this lump is (0 or 1: a single grain). A lump is one piece of ground — one
+        /// body, drawn as one clod — until a hard blow breaks it into smaller ones.
+        /// </summary>
+        public byte Pieces;
+        /// <summary>The speed of the blow that is breaking it (m/s), until it is broken up at the end of the step.</summary>
+        public float Blow;
+    }
+
+    /// <summary>
+    /// Clods. Thrown ground is not all single grains: some of it flies as lumps — bigger pieces that break into smaller
+    /// ones where they land hard, and those into grains. With <see cref="Share"/> above 0,
+    /// <see cref="GranularSolver.EmitVolume"/> makes some of the ground it throws into such lumps. A lump is one grain
+    /// of the solver (bigger, heavier) until it breaks: it costs less than the grains it is made of.
+    /// </summary>
+    [Serializable]
+    public struct ClumpSettings
+    {
+        /// <summary>The share of thrown ground that flies as lumps (0 = none: every grain flies alone).</summary>
+        public float Share;
+        /// <summary>Grains' worth of ground in a lump, from … to (picked at random for each one).</summary>
+        public int MinPieces, MaxPieces;
+        /// <summary>
+        /// A lump breaks when it hits the ground (or grains lying still) faster than this (m/s) — for ground with no
+        /// cohesion; each cell of height a material holds upright (its cohesion) adds <see cref="CohesionGain"/> of it.
+        /// At this speed it breaks in two; at twice this speed, into single grains.
+        /// </summary>
+        public float BreakSpeed;
+        public float CohesionGain;
+
+        /// <summary>No lumps: every grain on its own (what the solver did before it knew of them).</summary>
+        public static ClumpSettings None => default;
+
+        /// <summary>A natural mix: about half the thrown ground in lumps of 3–10 grains that break up as they land.</summary>
+        public static ClumpSettings Natural => new ClumpSettings { Share = 0.55f, MinPieces = 3, MaxPieces = 10, BreakSpeed = 2.6f, CohesionGain = 0.25f };
     }
 
     /// <summary>Per-instance data for the grain shader (32 bytes).</summary>
@@ -133,12 +169,19 @@ namespace Loam
 
         /// <summary>How far gone into the ground a grain is, <paramref name="seconds"/> after it came to lie on it (0..1).</summary>
         public static float Melted(float seconds) => math.smoothstep(DropSeconds, SettleSeconds, seconds);
-        public const byte FlagAsleep = 1, FlagContact = 2, FlagHasTo = 4, FlagNoContacts = 8;
+        public const byte FlagAsleep = 1, FlagContact = 2, FlagHasTo = 4;
+        /// <summary>
+        /// Takes no part in the contacts between grains (it still lands on the ground): a lump too big for the grains'
+        /// neighbour search. Such a lump breaks into pieces that do take part as soon as it touches the ground.
+        /// </summary>
+        public const byte FlagNoContacts = 8;
         /// <summary>A homing grain heaved up by the blade: it flies and tumbles under gravity (landing on the ground) until
         /// its turn comes, then is sucked in from wherever it lies.</summary>
         public const byte FlagHeave = 16;
         /// <summary>A settling grain or a crumb that has come down: it lies on the ground and is being drawn away there.</summary>
         public const byte FlagLanded = 32;
+        /// <summary>A lump that took a blow hard enough to break it: broken up at the end of this step.</summary>
+        public const byte FlagBreak = 64;
 
         /// <summary>Grain looks: a piece of the intact ground (its layer's own photo, like the cut it came from) and, on top
         /// of that, a sod top (a clod cut out of the lawn: grass on its upper face).</summary>
@@ -158,11 +201,16 @@ namespace Loam
         private const int TableSize = 1 << TableBits;
 
         private readonly VoxelGrid _grid;
+        private readonly GroundPalette _palette;
         private readonly float _unitVolume;
         private NativeArray<SoilParticle> _particles;
         private NativeArray<float3> _delta, _stab;
         private NativeArray<byte> _wake;
+        private NativeArray<float> _hit; // how fast a lump ran into grains lying still (m/s, this substep; 0 = it did not)
         private NativeArray<int> _cellStart, _cellCount, _sorted;
+        private NativeArray<int> _cellOfGrain; // each grain's cell in the hash (−1: not in it), this substep
+        private NativeArray<NearGrain> _near;  // what a neighbour needs to know of a grain, in the order of the hash's cells
+        private NativeArray<int> _hashed;      // [0]: how many grains are in the hash
         private NativeArray<float2> _friction;
         private NativeArray<byte> _rigid;
         private NativeQueue<int> _absorb;
@@ -171,6 +219,8 @@ namespace Loam
         private NativeList<float4> _left; // grains that gave their ground back this step (position, radius)
         private NativeQueue<ParticleDeposit> _trickle; // ground handed over little by little by grains going into it
         private uint _seed = 1;
+        private NativeArray<float> _breakSpeed;
+        private NativeArray<long> _stats;
 
         public GranularSolver(VoxelGrid grid, GroundPalette palette, int capacity)
         {
@@ -181,7 +231,11 @@ namespace Loam
             _delta = new NativeArray<float3>(capacity, Allocator.Persistent);
             _stab = new NativeArray<float3>(capacity, Allocator.Persistent);
             _wake = new NativeArray<byte>(capacity, Allocator.Persistent);
+            _hit = new NativeArray<float>(capacity, Allocator.Persistent);
             _sorted = new NativeArray<int>(capacity, Allocator.Persistent);
+            _cellOfGrain = new NativeArray<int>(capacity, Allocator.Persistent);
+            _near = new NativeArray<NearGrain>(capacity, Allocator.Persistent);
+            _hashed = new NativeArray<int>(1, Allocator.Persistent);
             _cellStart = new NativeArray<int>(TableSize, Allocator.Persistent);
             _cellCount = new NativeArray<int>(TableSize, Allocator.Persistent);
             _absorb = new NativeQueue<int>(Allocator.Persistent);
@@ -190,6 +244,12 @@ namespace Loam
             _left = new NativeList<float4>(256, Allocator.Persistent);
             _trickle = new NativeQueue<ParticleDeposit>(Allocator.Persistent);
             Instances = new NativeArray<GrainInstance>(capacity, Allocator.Persistent);
+            _stats = new NativeArray<long>(8, Allocator.Persistent);
+            // (The ground's collision takes a grain for smaller than half a cell: a lump is no bigger than that.)
+            _lumpMaxRadius = Mathf.Min(0.3f, 0.44f * grid.VoxelSize);
+            _palette = palette;
+            _breakSpeed = new NativeArray<float>(palette.Hardness.Length, Allocator.Persistent);
+            Clumps = ClumpSettings.None;
             var n = palette.Hardness.Length;
             _friction = new NativeArray<float2>(n, Allocator.Persistent);
             _rigid = new NativeArray<byte>(n, Allocator.Persistent);
@@ -205,6 +265,30 @@ namespace Loam
 
         public int Capacity { get; }
         public int Count { get; private set; }
+
+        /// <summary>
+        /// Whether, and how, thrown ground flies in lumps (<see cref="ClumpSettings"/>). None by default: every grain
+        /// flies alone, as before. Rock rubble never lumps.
+        /// </summary>
+        public ClumpSettings Clumps
+        {
+            get => _clumps;
+            set
+            {
+                _clumps = value;
+                // (Lumps made by hand — AddLump — with no settings given break like the natural mix.)
+                var strength = value.BreakSpeed > 0f ? value : ClumpSettings.Natural;
+                for (var i = 0; i < _breakSpeed.Length; i++)
+                    _breakSpeed[i] = strength.BreakSpeed * (1f + Mathf.Max(0f, strength.CohesionGain) * _palette.Cohesion[i]);
+            }
+        }
+
+        private ClumpSettings _clumps;
+        private readonly float _lumpMaxRadius;
+
+        /// <summary>Lumps alive now (as of the last <see cref="Step"/>), and how many grains' worth of ground is in them.</summary>
+        public int ClumpCount { get; private set; }
+        public int ClumpedGrains { get; private set; }
         public NativeArray<SoilParticle> Particles => _particles;
         /// <summary>Render data written by the last <see cref="Step"/> (first <see cref="Count"/> entries).</summary>
         public NativeArray<GrainInstance> Instances { get; private set; }
@@ -235,6 +319,10 @@ namespace Loam
         /// <summary>Radius of a mass grain carrying <paramref name="units"/> (loose packing).</summary>
         public float RadiusFor(int units) =>
             Mathf.Min(MaxRadius, Mathf.Pow(units * _unitVolume * Packing * 3f / (4f * Mathf.PI), 1f / 3f));
+
+        /// <summary>Radius of a lump carrying <paramref name="units"/>: as a grain's, but allowed bigger.</summary>
+        public float LumpRadiusFor(int units) =>
+            Mathf.Min(_lumpMaxRadius, Mathf.Pow(units * _unitVolume * Packing * 3f / (4f * Mathf.PI), 1f / 3f));
 
         public int Free => Capacity - Count;
 
@@ -300,6 +388,7 @@ namespace Loam
             var origin = new float3(center.x - (cells.x - 1) * spacing * 0.5f, center.y - math.max(half.y - radius, 0f),
                 center.z - (cells.z - 1) * spacing * 0.5f);
             var slot = (int)(r.NextUInt() % (uint)stride);
+            var first = Count;
             while (units > 0 && Count < Capacity)
             {
                 var u = Mathf.Min(per, units);
@@ -314,7 +403,101 @@ namespace Loam
                 Add(p, v, material, Mass, RadiusFor(u) * r.NextFloat(0.88f, 1f), 12f, u, wet, variant);
             }
 
+            if (_clumps.Share > 0f && variantMask != 2 && _rigid[Mathf.Clamp(material, 0, _rigid.Length - 1)] == 0)
+                LumpNeighbours(first, Count - first, spacing, ref r);
             return units;
+        }
+
+        /// <summary>
+        /// Makes lumps of some of the grains [first, first + count): a random grain and grains that touch it — a random
+        /// number of them — become one lump in their middle, carrying all their ground, until
+        /// <see cref="ClumpSettings.Share"/> of the grains have gone into lumps.
+        /// </summary>
+        private void LumpNeighbours(int first, int count, float spacing, ref Unity.Mathematics.Random r)
+        {
+            if (count < 2) return;
+            var want = Mathf.RoundToInt(count * Mathf.Clamp01(_clumps.Share));
+            var min = Mathf.Max(2, _clumps.MinPieces);
+            var max = Mathf.Clamp(_clumps.MaxPieces, min, 64);
+            var touch = spacing * 1.25f;
+            var members = new NativeList<int>(max, Allocator.Temp);
+            var lumped = 0;
+            for (var tries = 0; tries < count && lumped + min <= want; tries++)
+            {
+                var seed = first + r.NextInt(count);
+                if (_particles[seed].Pieces != 0 || _particles[seed].Dead != 0) continue;
+                var size = Mathf.Min(r.NextInt(min, max + 1), want - lumped);
+                if (size < 2) break;
+                members.Clear();
+                members.Add(seed);
+                // Grown through touching grains: each new piece touches one already in the lump.
+                for (var m = 0; m < members.Length && members.Length < size; m++)
+                {
+                    var at = _particles[members[m]].Position;
+                    for (var j = first; j < first + count && members.Length < size; j++)
+                    {
+                        var q = _particles[j];
+                        if (q.Pieces != 0 || q.Dead != 0 || math.distancesq(q.Position, at) > touch * touch) continue;
+                        var taken = false;
+                        for (var k = 0; k < members.Length; k++) taken |= members[k] == j;
+                        if (!taken) members.Add(j);
+                    }
+                }
+
+                if (members.Length < 2) continue;
+                // One lump in their middle, with all their ground and their mean speed; the others are gone.
+                var lump = _particles[members[0]];
+                var middle = float3.zero;
+                var speed = float3.zero;
+                var units = 0;
+                for (var k = 0; k < members.Length; k++)
+                {
+                    var q = _particles[members[k]];
+                    middle += q.Position;
+                    speed += q.Velocity;
+                    units += q.Units;
+                    if (k == 0) continue;
+                    q.Dead = 1;
+                    _particles[members[k]] = q;
+                }
+
+                lump.Position = lump.Previous = middle / members.Length;
+                lump.Velocity = speed / members.Length;
+                lump.Units = (ushort)Mathf.Min(units, ushort.MaxValue);
+                lump.Pieces = (byte)members.Length;
+                lump.Radius = LumpRadiusFor(units) * r.NextFloat(0.92f, 1f);
+                if (lump.Radius > MaxRadius) lump.Flags |= FlagNoContacts;
+                _particles[members[0]] = lump;
+                lumped += members.Length;
+            }
+
+            members.Dispose();
+            // The grains that went into lumps leave the pool at once (they are the last in it: the rest keep their order).
+            var n = first;
+            for (var i = first; i < first + count; i++)
+            {
+                if (_particles[i].Dead != 0) continue;
+                if (n != i) _particles[n] = _particles[i];
+                n++;
+            }
+
+            Count = n;
+        }
+
+        /// <summary>
+        /// Adds one lump of <paramref name="pieces"/> grains' worth of ground (<paramref name="units"/> in all). Returns
+        /// its index, or -1 when the pool is full.
+        /// </summary>
+        public int AddLump(Vector3 position, Vector3 velocity, int material, int pieces, int units, byte wet = 0)
+        {
+            var radius = LumpRadiusFor(units);
+            var i = Add(position, velocity, material, Mass, radius, 12f, units, wet);
+            if (i < 0) return -1;
+            var p = _particles[i];
+            p.Pieces = (byte)Mathf.Clamp(pieces, 2, 64);
+            if (radius > MaxRadius) p.Flags |= FlagNoContacts;
+            _particles[i] = p;
+            return i;
         }
 
         private uint Next()
@@ -391,6 +574,81 @@ namespace Loam
             return g.Index(c.x, c.y, c.z);
         }
 
+        // ------------------------------------------------------------------ saving
+
+        private const uint StateMagic = 0x4C475232; // "LGR2"
+        private const int StateHeader = 16;
+
+        /// <summary>
+        /// Every grain as it is — in flight, lying, going into the ground, single or a lump — as bytes to keep with a
+        /// saved grid, so a save needs no <see cref="AbsorbAll"/> (which stacks what was flying into columns of loose
+        /// ground). Restored into a solver over the same grid (<see cref="Restore"/>), the grains go on from where they were.
+        /// </summary>
+        public unsafe byte[] Capture()
+        {
+            var size = UnsafeUtility.SizeOf<SoilParticle>();
+            var bytes = new byte[StateHeader + Count * size];
+            BitConverter.GetBytes(StateMagic).CopyTo(bytes, 0);
+            BitConverter.GetBytes(size).CopyTo(bytes, 4);
+            BitConverter.GetBytes(Count).CopyTo(bytes, 8);
+            BitConverter.GetBytes(_seed).CopyTo(bytes, 12);
+            if (Count > 0)
+            {
+                fixed (byte* to = &bytes[StateHeader])
+                    UnsafeUtility.MemCpy(to, NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(_particles), (long)Count * size);
+            }
+
+            return bytes;
+        }
+
+        /// <summary>
+        /// Puts back the grains <see cref="Capture"/> took (the grains there are now are dropped). False — and nothing
+        /// is changed — when the bytes are not a state this solver can hold (another version, more grains than it has room for).
+        /// </summary>
+        public unsafe bool Restore(byte[] state)
+        {
+            var size = UnsafeUtility.SizeOf<SoilParticle>();
+            if (state == null || state.Length < StateHeader) return false;
+            if (BitConverter.ToUInt32(state, 0) != StateMagic || BitConverter.ToInt32(state, 4) != size) return false;
+            var count = BitConverter.ToInt32(state, 8);
+            var seed = BitConverter.ToUInt32(state, 12);
+            if (count < 0 || count > Capacity || StateHeader + (long)count * size != state.Length) return false;
+
+            // The grains are looked at before any is taken: a grain that is not one (a material that does not exist, a
+            // place that is not a number) would be read past the tables by the jobs.
+            var grains = new NativeArray<SoilParticle>(Mathf.Max(1, count), Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            if (count > 0)
+            {
+                fixed (byte* from = &state[StateHeader])
+                    UnsafeUtility.MemCpy(NativeArrayUnsafeUtility.GetUnsafePtr(grains), from, (long)count * size);
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                var g = grains[i];
+                var fine = g.Kind <= Settle && g.Material < _friction.Length && g.Radius > 0f && g.Radius < 10f
+                           && math.all(math.isfinite(g.Position)) && math.all(math.isfinite(g.Previous)) && math.all(math.isfinite(g.Velocity))
+                           && math.all(math.isfinite(g.Rotation.value)) && math.all(math.isfinite(g.Spin))
+                           && math.all(math.isfinite(g.From)) && math.all(math.isfinite(g.To)) && math.all(math.isfinite(g.Normal))
+                           && math.isfinite(g.Age) && math.isfinite(g.Life) && math.isfinite(g.Rest) && math.isfinite(g.Slept)
+                           && math.isfinite(g.AbsorbAt) && math.isfinite(g.Bounce) && math.isfinite(g.Blow);
+                if (fine) continue;
+                grains.Dispose();
+                return false;
+            }
+
+            NativeArray<SoilParticle>.Copy(grains, _particles, count);
+            grains.Dispose();
+            Count = count;
+            _seed = seed;
+            _deposits.Clear();
+            while (_absorb.TryDequeue(out _)) { }
+            while (_trickle.TryDequeue(out _)) { }
+            while (_impacts.TryDequeue(out _)) { }
+            Compact(); // (counts the grains and the lumps; nothing is dead in a saved state)
+            return true;
+        }
+
         // ------------------------------------------------------------------ stepping
 
         public NativeQueue<ParticleImpact> Impacts => _impacts;
@@ -399,6 +657,9 @@ namespace Loam
         public void Step(float dt, float3 homingTarget, bool hasHomingTarget)
         {
             _deposits.Clear();
+            // A step of no time (a host on pause hands on a frame time of 0) changes nothing: the grains' speeds are
+            // their moves over the time, and over no time they are not numbers.
+            if (!(dt > 0f)) return;
             if (Count == 0)
             {
                 MassCount = 0;
@@ -416,22 +677,23 @@ namespace Loam
                 var last = s == substeps - 1;
                 var handle = new PredictJob
                 {
-                    Particles = _particles, Field = field, Friction = _friction, Dt = h, Restitution = Restitution,
+                    Particles = _particles, Field = field, Friction = _friction, BreakSpeed = _breakSpeed, Dt = h, Restitution = Restitution,
                     HomingTarget = homingTarget, HasHomingTarget = hasHomingTarget, Impacts = _impacts.AsParallelWriter(),
                     Trickle = _trickle.AsParallelWriter(), Last = last, GiveOver = GiveOver,
                 }.Schedule(Count, 128);
                 handle = new HashJob
                 {
-                    Particles = _particles, Count = Count, CellStart = _cellStart, CellCount = _cellCount, Sorted = _sorted,
+                    Particles = _particles, Count = Count, CellStart = _cellStart, CellCount = _cellCount, Sorted = _sorted, CellOfGrain = _cellOfGrain, Near = _near, Hashed = _hashed, Dt = h,
                 }.Schedule(handle);
                 for (var it = 0; it < math.max(1, Iterations); it++)
                 {
+                    if (it > 0) handle = new NearAgainJob { Particles = _particles, Sorted = _sorted, Hashed = _hashed, Near = _near, Dt = h }.Schedule(handle);
                     handle = new ContactJob
                     {
-                        Particles = _particles, Delta = _delta, Stab = _stab, Wake = _wake, CellStart = _cellStart, CellCount = _cellCount,
-                        Sorted = _sorted, Friction = _friction, Dt = h,
+                        Particles = _particles, Delta = _delta, Stab = _stab, Wake = _wake, Hit = _hit, CellStart = _cellStart, CellCount = _cellCount,
+                        Sorted = _sorted, Near = _near, Friction = _friction, BreakSpeed = _breakSpeed, Dt = h,
                     }.Schedule(Count, 64, handle);
-                    handle = new ApplyJob { Particles = _particles, Delta = _delta, Stab = _stab }.Schedule(Count, 256, handle);
+                    handle = new ApplyJob { Particles = _particles, Delta = _delta, Stab = _stab, Hit = _hit }.Schedule(Count, 256, handle);
                 }
 
                 handle = new FinishJob
@@ -442,8 +704,9 @@ namespace Loam
                 handle.Complete();
             }
 
+
             // Ground handed over this step by the grains going into the ground (a little each, see PredictJob).
-            while (_trickle.TryDequeue(out var given)) _deposits.Add(given);
+            if (!_trickle.IsEmpty()) new DrainJob { Queue = _trickle, Into = _deposits }.Run();
 
             // Grains that slept long enough go back into the grid (bottom-up: lowest first, so the pile's surface stays grains).
             // The ground goes to the surface under the grain (never into a cell hanging in the air).
@@ -460,6 +723,7 @@ namespace Loam
                     // one jump as a whole layer of the heap hands over at once) — once it lies on the ground: until
                     // then it falls (it may have been resting on grains that are gone, or in flight).
                     p.Kind = Settle;
+                    p.Pieces = 0;
                     p.Slept = p.Units; // what it had to give (Units counts down)
                     p.Age = 0f;
                     p.Life = FallSeconds;
@@ -480,14 +744,17 @@ namespace Loam
             // What lay on a grain that is gone has nothing under it any more: it wakes and comes down.
             if (_left.Length > 0)
                 new WakeOnJob { Particles = _particles, Left = _left, CellStart = _cellStart, CellCount = _cellCount, Sorted = _sorted }.Run();
+            // Lumps that took a blow break into smaller ones — as far as there is room for the pieces.
+            _stats[6] = Count;
+            new BreakJob
+            {
+                Particles = _particles, Stats = _stats, Capacity = _particles.Length - SettleReserve, BreakSpeed = _breakSpeed,
+                UnitVolume = _unitVolume, LumpMaxRadius = _lumpMaxRadius, AbsorbDelay = AbsorbDelay,
+            }.Run();
+            Count = (int)_stats[6];
 
             Compact();
-            var stats = new NativeArray<long>(3, Allocator.TempJob);
-            new InstanceJob { Particles = _particles, Instances = Instances, Count = Count, Stats = stats }.Run();
-            MassCount = (int)stats[0];
-            UnitsInFlight = stats[1];
-            LandedCount = (int)stats[2];
-            stats.Dispose();
+            if (Count > 0) new InstanceJob { Particles = _particles, Instances = Instances }.Schedule(Count, 512).Complete();
         }
 
         private DensityField Field()
@@ -654,18 +921,74 @@ namespace Loam
             return s;
         }
 
-        /// <summary>Swap-removes dead grains (keeps the arrays dense).</summary>
+        /// <summary>Swap-removes dead grains (keeps the arrays dense) and counts what is left.</summary>
         private void Compact()
         {
-            var n = Count;
-            for (var i = n - 1; i >= 0; i--)
-            {
-                if (_particles[i].Dead == 0) continue;
-                n--;
-                _particles[i] = _particles[n];
-            }
+            new CompactJob { Particles = _particles, Count = Count, Stats = _stats }.Run();
+            Count = (int)_stats[0];
+            MassCount = (int)_stats[1];
+            UnitsInFlight = _stats[2];
+            LandedCount = (int)_stats[3];
+            ClumpCount = (int)_stats[4];
+            ClumpedGrains = (int)_stats[5];
+        }
 
-            Count = n;
+        [BurstCompile]
+        private unsafe struct CompactJob : IJob
+        {
+            public NativeArray<SoilParticle> Particles;
+            public int Count;
+            public NativeArray<long> Stats;
+
+            public void Execute()
+            {
+                var grains = (SoilParticle*)NativeArrayUnsafeUtility.GetUnsafePtr(Particles);
+                var n = Count;
+                long mass = 0, units = 0, going = 0, lumps = 0, lumped = 0;
+                for (var i = n - 1; i >= 0; i--)
+                {
+                    ref var p = ref grains[i];
+                    if (p.Dead != 0)
+                    {
+                        n--;
+                        if (i != n) p = grains[n]; // (the grain moved down was looked at already: it is alive and counted)
+                        continue;
+                    }
+
+                    if (p.Kind == Mass || p.Kind == Settle)
+                    {
+                        units += p.Units; // a settling grain still holds what it has not handed over yet
+                        if (p.Kind == Mass) mass++;
+                        if (p.Kind == Mass && p.Pieces >= 2)
+                        {
+                            lumps++;
+                            lumped += p.Pieces;
+                        }
+                    }
+
+                    if ((p.Flags & FlagLanded) != 0 && (p.Kind == Settle || p.Kind == Spray)) going++;
+                }
+
+                Stats[0] = n;
+                Stats[1] = mass;
+                Stats[2] = units;
+                Stats[3] = going;
+                Stats[4] = lumps;
+                Stats[5] = lumped;
+            }
+        }
+
+        /// <summary>Hands what a queue holds over to a list (in Burst: a settling heap hands over thousands of crumbs a step).</summary>
+        [BurstCompile]
+        private struct DrainJob : IJob
+        {
+            public NativeQueue<ParticleDeposit> Queue;
+            public NativeList<ParticleDeposit> Into;
+
+            public void Execute()
+            {
+                while (Queue.TryDequeue(out var given)) Into.Add(given);
+            }
         }
 
         public void Dispose()
@@ -674,7 +997,11 @@ namespace Loam
             if (_delta.IsCreated) _delta.Dispose();
             if (_stab.IsCreated) _stab.Dispose();
             if (_wake.IsCreated) _wake.Dispose();
+            if (_hit.IsCreated) _hit.Dispose();
             if (_sorted.IsCreated) _sorted.Dispose();
+            if (_cellOfGrain.IsCreated) _cellOfGrain.Dispose();
+            if (_near.IsCreated) _near.Dispose();
+            if (_hashed.IsCreated) _hashed.Dispose();
             if (_cellStart.IsCreated) _cellStart.Dispose();
             if (_cellCount.IsCreated) _cellCount.Dispose();
             if (_friction.IsCreated) _friction.Dispose();
@@ -685,6 +1012,8 @@ namespace Loam
             if (_left.IsCreated) _left.Dispose();
             if (_trickle.IsCreated) _trickle.Dispose();
             if (Instances.IsCreated) Instances.Dispose();
+            if (_breakSpeed.IsCreated) _breakSpeed.Dispose();
+            if (_stats.IsCreated) _stats.Dispose();
         }
 
         // ------------------------------------------------------------------ voxel field
@@ -857,7 +1186,13 @@ namespace Loam
             else p.Position -= tangent * math.min(mu.y * pen / tl, 1f);
         }
 
-        private static int Hash(int3 c) => (int)(math.hash(c) & (TableSize - 1));
+        /// <summary>
+        /// A cell's place in the hash table. The cells of one row along x lie side by side in the table (the row is
+        /// hashed, x is added): a grain looking for its neighbours hashes nine rows, not twenty-seven cells, and reads
+        /// each row's three cells as one run.
+        /// </summary>
+        private static int Hash(int3 c) => (int)((RowHash(c.y, c.z) + (uint)c.x) & (TableSize - 1));
+        private static uint RowHash(int y, int z) => math.hash(new int2(y, z));
         private static int3 CellOf(float3 p) => (int3)math.floor(p / CellSize);
 
         // ------------------------------------------------------------------ jobs
@@ -955,6 +1290,7 @@ namespace Loam
             public NativeArray<SoilParticle> Particles;
             public DensityField Field;
             [ReadOnly] public NativeArray<float2> Friction;
+            [ReadOnly] public NativeArray<float> BreakSpeed;
             public float Dt, Restitution;
             public float3 HomingTarget;
             public bool HasHomingTarget;
@@ -1123,6 +1459,11 @@ namespace Loam
 
                 Physical:
                 var liquid = Field.InLiquid(p.Position);
+                if (liquid && p.Pieces >= 2)
+                {
+                    p.Flags |= FlagBreak; // a lump of earth in water falls apart
+                    p.Blow = float.MaxValue;
+                }
                 p.Velocity += new float3(0, liquid ? -2.5f : -9.81f, 0) * Dt;
                 p.Velocity *= 1f - (liquid ? 6f : 0.15f) * Dt;
 
@@ -1148,6 +1489,15 @@ namespace Loam
                             if (p.Kind == Mass && vn < -4f) Impacts.Enqueue(new ParticleImpact { Position = p.Position, Speed = -vn, Material = p.Material });
                         }
 
+                        // A lump that lands hard enough breaks (at the end of the step) — and one too big to lie among
+                        // the grains breaks however softly it lands, into pieces that can.
+                        if (p.Pieces >= 2 && (-vn > BreakSpeed[math.min(p.Material, BreakSpeed.Length - 1)] || (p.Flags & FlagNoContacts) != 0))
+                        {
+                            p.Flags |= FlagBreak;
+                            p.Blow = math.max(p.Blow, -vn);
+                            p.Normal = n;
+                        }
+
                         p.Spin *= 0.6f;
                     }
 
@@ -1158,60 +1508,125 @@ namespace Loam
             }
         }
 
-        /// <summary>Counting sort of mass grains into the spatial hash (single job: ~0.1 ms for 32k).</summary>
+        /// <summary>Counting sort of mass grains into the spatial hash (single job; each grain's cell is worked out once).</summary>
         [BurstCompile]
-        private struct HashJob : IJob
+        private unsafe struct HashJob : IJob
         {
             [ReadOnly] public NativeArray<SoilParticle> Particles;
             public int Count;
-            public NativeArray<int> CellStart, CellCount, Sorted;
+            public NativeArray<int> CellStart, CellCount, Sorted, CellOfGrain, Hashed;
+            public NativeArray<NearGrain> Near;
+            public float Dt;
 
             public void Execute()
             {
-                for (var c = 0; c < TableSize; c++) CellCount[c] = 0;
+                var near = (NearGrain*)NativeArrayUnsafeUtility.GetUnsafePtr(Near);
+                var grains = (SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles);
+                var counts = (int*)NativeArrayUnsafeUtility.GetUnsafePtr(CellCount);
+                var starts = (int*)NativeArrayUnsafeUtility.GetUnsafePtr(CellStart);
+                var cells = (int*)NativeArrayUnsafeUtility.GetUnsafePtr(CellOfGrain);
+                var sorted = (int*)NativeArrayUnsafeUtility.GetUnsafePtr(Sorted);
+                UnsafeUtility.MemClear(counts, TableSize * sizeof(int));
 
                 for (var i = 0; i < Count; i++)
                 {
-                    var p = Particles[i];
-                    if (p.Kind != Mass || p.Dead != 0) continue;
-                    CellCount[Hash(CellOf(p.Position))]++;
+                    ref readonly var p = ref grains[i];
+                    if (p.Kind != Mass || p.Dead != 0 || (p.Flags & FlagNoContacts) != 0)
+                    {
+                        cells[i] = -1;
+                        continue;
+                    }
+
+                    var h = Hash(CellOf(p.Position));
+                    cells[i] = h;
+                    counts[h]++;
                 }
 
                 var sum = 0;
                 for (var c = 0; c < TableSize; c++)
                 {
-                    CellStart[c] = sum;
-                    sum += CellCount[c];
-                    CellCount[c] = 0;
+                    starts[c] = sum;
+                    sum += counts[c];
+                    counts[c] = 0;
                 }
 
                 for (var i = 0; i < Count; i++)
                 {
-                    var p = Particles[i];
-                    if (p.Kind != Mass || p.Dead != 0) continue;
-                    var h = Hash(CellOf(p.Position));
-                    Sorted[CellStart[h] + CellCount[h]++] = i;
+                    var h = cells[i];
+                    if (h < 0) continue;
+                    var slot = starts[h] + counts[h]++;
+                    sorted[slot] = i;
+                    near[slot] = NearGrain.Of(in grains[i], NearGrain.StillSpeed * Dt);
                 }
+
+                Hashed[0] = sum;
             }
         }
 
-        /// <summary>Jacobi pass: each awake grain sums its corrections from overlapping neighbours (+ friction).</summary>
+        /// <summary>
+        /// What a grain's neighbours read of it when they look for contacts, kept side by side in the order of the hash's
+        /// cells: the grains of a cell are read one after another, not fetched from all over the pool.
+        /// </summary>
+        private struct NearGrain
+        {
+            public float3 Position;
+            public float Radius;
+            public float3 Move; // how far it moved this substep (nothing, if it sleeps)
+            public uint Info;   // 1 = asleep, 2 = lying still (asleep, or hardly moving)
+
+            /// <summary>Slower than this (m/s), a grain is as good as lying still for what lands on it.</summary>
+            public const float StillSpeed = 0.6f;
+
+            public static NearGrain Of(in SoilParticle p, float still)
+            {
+                var asleep = (p.Flags & FlagAsleep) != 0;
+                var move = asleep ? float3.zero : p.Position - p.Previous;
+                return new NearGrain
+                {
+                    Position = p.Position, Radius = p.Radius, Move = move,
+                    Info = (asleep ? 1u : 0u) | (math.lengthsq(move) < still * still ? 2u : 0u),
+                };
+            }
+        }
+
+        /// <summary>Between two rounds of contacts: the grains have been moved, their neighbours' view of them is taken anew.</summary>
         [BurstCompile]
-        private struct ContactJob : IJobParallelFor
+        private unsafe struct NearAgainJob : IJob
+        {
+            [ReadOnly] public NativeArray<SoilParticle> Particles;
+            [ReadOnly] public NativeArray<int> Sorted, Hashed;
+            public NativeArray<NearGrain> Near;
+            public float Dt;
+
+            public void Execute()
+            {
+                var grains = (SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles);
+                for (var slot = 0; slot < Hashed[0]; slot++) Near[slot] = NearGrain.Of(in grains[Sorted[slot]], NearGrain.StillSpeed * Dt);
+            }
+        }
+
+        [BurstCompile]
+        private unsafe struct ContactJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<SoilParticle> Particles;
             [WriteOnly] public NativeArray<float3> Delta, Stab;
             [NativeDisableParallelForRestriction] public NativeArray<byte> Wake;
+            [WriteOnly] public NativeArray<float> Hit;
             [ReadOnly] public NativeArray<int> CellStart, CellCount, Sorted;
+            [ReadOnly] public NativeArray<NearGrain> Near;
             [ReadOnly] public NativeArray<float2> Friction;
+            [ReadOnly] public NativeArray<float> BreakSpeed;
             public float Dt;
 
             public void Execute(int i)
             {
-                var p = Particles[i];
+                ref readonly var p = ref ((SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles))[i];
                 Delta[i] = float3.zero;
                 Stab[i] = float3.zero;
-                if (p.Kind != Mass || p.Dead != 0 || (p.Flags & FlagAsleep) != 0) return;
+                Hit[i] = 0f;
+                var hit = 0f;
+                var breakMove = p.Pieces >= 2 ? BreakSpeed[math.min(p.Material, BreakSpeed.Length - 1)] * Dt : float.MaxValue;
+                if (p.Kind != Mass || p.Dead != 0 || (p.Flags & (FlagAsleep | FlagNoContacts)) != 0) return;
                 // Clods are irregular and interlock; smooth spheres with plain Coulomb friction (and no rolling resistance)
                 // would spread into a puddle. Grain-on-grain friction is boosted so heaps stand near the angle of repose.
                 var mu = Friction[math.min(p.Material, Friction.Length - 1)] * GrainFrictionBoost;
@@ -1223,21 +1638,27 @@ namespace Loam
                 reach = math.clamp(reach, 1, 2);
                 var c0 = CellOf(p.Position);
                 var dispI = p.Position - p.Previous;
+                var near = (NearGrain*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Near);
+                var sorted = (int*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Sorted);
                 // Worst case bound: a freshly spawned, crowded clump must not turn into an O(n²) frame.
                 var budget = MaxCandidates;
+                var starts = (int*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(CellStart);
+                var counts = (int*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(CellCount);
                 for (var dz = -reach; dz <= reach; dz++)
                 for (var dy = -reach; dy <= reach; dy++)
-                for (var dx = -reach; dx <= reach; dx++)
+                for (int cellsLeft = 2 * reach + 1, h = Hash(c0 + new int3(-reach, dy, dz)); cellsLeft > 0; h = 0)
                 {
-                    var h = Hash(c0 + new int3(dx, dy, dz));
-                    var start = CellStart[h];
-                    var n = math.min(CellCount[h], budget);
+                    // The row's cells are one run of the table (two, where the row wraps round the table's end).
+                    var run = math.min(cellsLeft, TableSize - h);
+                    cellsLeft -= run;
+                    var start = starts[h];
+                    var n = math.min(starts[h + run - 1] + counts[h + run - 1] - start, budget);
                     budget -= n;
                     for (var k = 0; k < n; k++)
                     {
-                        var j = Sorted[start + k];
+                        var j = sorted[start + k];
                         if (j == i) continue;
-                        var q = Particles[j];
+                        ref readonly var q = ref near[start + k];
                         var d = p.Position - q.Position;
                         var rr = p.Radius + q.Radius;
                         var d2 = math.lengthsq(d);
@@ -1245,15 +1666,17 @@ namespace Loam
                         var dist = math.sqrt(d2);
                         var normal = d / dist;
                         var pen = rr - dist;
-                        var qAsleep = (q.Flags & FlagAsleep) != 0;
+                        var qAsleep = (q.Info & 1u) != 0;
                         var share = qAsleep ? 1f : 0.5f;
                         corr += normal * (pen * share);
 
                         // Friction: cancel relative tangential motion up to µs·pen (stick), else slide with µk·pen.
-                        var rel = dispI - (qAsleep ? float3.zero : q.Position - q.Previous);
+                        var rel = dispI - q.Move;
                         // Overlap that was already there before this substep (spawned overlapping, pile settling) is fixed
                         // without turning into velocity; overlap from moving into each other is a proper inelastic contact.
                         var movedIn = math.max(0f, -math.dot(rel, normal));
+                        // A lump that comes down hard on grains lying still breaks as it does on the ground.
+                        if (movedIn > breakMove && (q.Info & 2u) != 0) hit = math.max(hit, movedIn / Dt);
                         stab += normal * (math.max(0f, pen - movedIn) * share);
                         var tangent = rel - math.dot(rel, normal) * normal;
                         var tl = math.length(tangent);
@@ -1276,6 +1699,7 @@ namespace Loam
                     var k = math.min(1f, 1.5f / count);
                     Delta[i] = corr * k + fric / count;
                     Stab[i] = stab * k;
+                    Hit[i] = hit;
                 }
             }
         }
@@ -1285,6 +1709,7 @@ namespace Loam
         {
             public NativeArray<SoilParticle> Particles;
             [ReadOnly] public NativeArray<float3> Delta, Stab;
+            [ReadOnly] public NativeArray<float> Hit;
 
             public void Execute(int i)
             {
@@ -1294,6 +1719,11 @@ namespace Loam
                 p.Position += d;
                 p.Previous += Stab[i]; // pre-stabilisation: old overlaps don't launch grains (a heap never "explodes")
                 p.Flags |= FlagContact;
+                if (Hit[i] > 0f)
+                {
+                    p.Flags |= FlagBreak;
+                    p.Blow = math.max(p.Blow, Hit[i]);
+                }
                 Particles[i] = p;
             }
         }
@@ -1348,6 +1778,11 @@ namespace Loam
                     }
 
                     p.Rest = 0f;
+                    if (p.Pieces >= 2)
+                    {
+                        p.Flags |= FlagBreak; // a body walking into a lump breaks it up
+                        p.Blow = float.MaxValue;
+                    }
                 }
 
                 if (asleep)
@@ -1455,20 +1890,106 @@ namespace Loam
             }
         }
 
+        /// <summary>
+        /// Breaks the lumps that took a blow this step. A lump becomes several smaller ones — two at the speed that just
+        /// breaks it, single grains at twice that speed (and in water, or pushed by a body) — which share its ground to
+        /// the unit, start inside the room it took and fly apart with a part of the blow's speed. A lump too big to lie
+        /// among the grains breaks at least into pieces that can. With no room in the pool for the pieces it stays whole.
+        /// </summary>
         [BurstCompile]
-        private struct InstanceJob : IJob
+        private unsafe struct BreakJob : IJob
         {
-            [ReadOnly] public NativeArray<SoilParticle> Particles;
-            [WriteOnly] public NativeArray<GrainInstance> Instances;
-            public int Count;
-            public NativeArray<long> Stats;
+            public NativeArray<SoilParticle> Particles;
+            public NativeArray<long> Stats; // [6]: the number of grains, in and out
+            [ReadOnly] public NativeArray<float> BreakSpeed;
+            public int Capacity;
+            public float UnitVolume, LumpMaxRadius;
+            public float2 AbsorbDelay;
+
+            private float RadiusFor(int units) => math.min(LumpMaxRadius, math.pow(units * UnitVolume * Packing * 3f / (4f * math.PI), 1f / 3f));
 
             public void Execute()
             {
-                long mass = 0, units = 0, going = 0;
-                for (var i = 0; i < Count; i++)
+                var grains = (SoilParticle*)NativeArrayUnsafeUtility.GetUnsafePtr(Particles);
+                var was = (int)Stats[6];
+                var n = was;
+                for (var i = 0; i < was; i++)
                 {
-                    var p = Particles[i];
+                    ref var p = ref grains[i];
+                    if ((p.Flags & FlagBreak) == 0) continue;
+                    p.Flags &= unchecked((byte)~FlagBreak);
+                    var blow = p.Blow;
+                    p.Blow = 0f;
+                    int pieces = p.Pieces;
+                    if (pieces < 2 || p.Dead != 0 || p.Kind != Mass) continue;
+
+                    // Into how many: all its grains when it falls apart; else by how hard the blow was.
+                    var strength = BreakSpeed[math.min(p.Material, BreakSpeed.Length - 1)];
+                    var parts = blow >= float.MaxValue ? pieces : (int)math.round(math.lerp(2f, pieces, math.saturate(blow / strength - 1f)));
+                    parts = math.clamp(parts, 2, pieces);
+                    // Each part small enough to lie among the grains, if that takes more of them.
+                    while (parts < pieces && RadiusFor((p.Units + parts - 1) / parts) > MaxRadius) parts++;
+                    if (n + parts - 1 > Capacity) continue; // no room: it stays as it is
+
+                    var parent = p;
+                    var ground = math.normalizesafe(parent.Normal, new float3(0, 1, 0));
+                    var fromGround = blow < float.MaxValue;
+                    var burst = fromGround ? math.min(blow, 2f * strength) * 0.3f : 0.25f;
+                    var unitsLeft = (int)parent.Units;
+                    var piecesLeft = pieces;
+                    for (var k = 0; k < parts; k++)
+                    {
+                        var child = parent;
+                        var h = math.hash(new uint3(parent.Seed, (uint)k, (uint)pieces * 31u + parent.Units));
+                        var r = new Unity.Mathematics.Random(h | 1u);
+                        // Its share of the lump: the grains as evenly as they go, the ground in proportion — to the unit.
+                        var share = (piecesLeft + (parts - k) - 1) / (parts - k);
+                        var units = k == parts - 1 ? unitsLeft : (int)math.round(unitsLeft * (share / (float)piecesLeft));
+                        units = math.clamp(units, 0, unitsLeft);
+                        unitsLeft -= units;
+                        piecesLeft -= share;
+                        child.Units = (ushort)units;
+                        child.Pieces = (byte)(share >= 2 ? share : 0);
+                        child.Radius = RadiusFor(units) * r.NextFloat(0.92f, 1f);
+                        child.Flags = child.Pieces >= 2 && child.Radius > MaxRadius ? FlagNoContacts : (byte)0;
+                        // Where: round the middle of the room the lump took (evenly spread directions, turned as the lump
+                        // was), on the side away from what it hit.
+                        var t = (k + 0.5f) / parts;
+                        var up = 1f - 2f * t;
+                        var ring = math.sqrt(math.max(0f, 1f - up * up));
+                        var angle = k * 2.3999632f;
+                        var dir = math.rotate(parent.Rotation, new float3(ring * math.cos(angle), up, ring * math.sin(angle)));
+                        if (fromGround) dir -= 2f * math.min(0f, math.dot(dir, ground)) * ground;
+                        var reach = math.max(0f, parent.Radius - child.Radius);
+                        child.Position = parent.Position + dir * (reach * 0.85f);
+                        child.Previous = child.Position;
+                        child.Velocity = parent.Velocity + dir * (burst * r.NextFloat(0.5f, 1f));
+                        child.Rotation = r.NextQuaternionRotation();
+                        child.Spin = r.NextFloat3Direction() * r.NextFloat(2f, 10f);
+                        child.Seed = (byte)(h >> 24);
+                        child.AbsorbAt = math.lerp(AbsorbDelay.x, AbsorbDelay.y, r.NextFloat());
+                        child.Rest = 0f;
+                        child.Slept = 0f;
+                        child.Bounce = 0f;
+                        if (k == 0) grains[i] = child;
+                        else grains[n++] = child;
+                    }
+                }
+
+                Stats[6] = n;
+            }
+        }
+
+        [BurstCompile]
+        private unsafe struct InstanceJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<SoilParticle> Particles;
+            [WriteOnly] public NativeArray<GrainInstance> Instances;
+
+            public void Execute(int i)
+            {
+                {
+                    ref readonly var p = ref ((SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles))[i];
                     var scale = p.Radius * 2.3f; // unit clod mesh (radius ≈ 0.45) → visual size ≈ collision size
                     var landed = (p.Flags & FlagLanded) != 0 && (p.Kind == Settle || p.Kind == Spray);
                     var q = p.Rotation.value;
@@ -1482,11 +2003,9 @@ namespace Loam
                     var wet = (uint)p.Wet;
                     if (p.Kind == Mass || p.Kind == Settle)
                     {
-                        var f = 0.7f + 0.7f * math.pow(x, 1.5f);
+                        var f = 0.7f + 0.7f * (x * math.sqrt(x)); // x^1.5
                         scale *= f;
                         position.y -= math.max(0f, 1f - f) * p.Radius * 0.9f;
-                        units += p.Units; // a settling grain still holds what it has not handed over yet
-                        if (p.Kind == Mass) mass++;
                     }
                     else if ((p.Look & LookFragment) == 0)
                     {
@@ -1496,7 +2015,6 @@ namespace Loam
                     var melt = 0u;
                     if (landed)
                     {
-                        going++;
                         // Going into the ground. It keeps its size: first it comes down onto the ground as it is drawn
                         // (To, found by the grain system against the mesh; without it, where the density says the
                         // ground is), then it flattens along the ground's normal until it lies in it like a pat, dries,
@@ -1523,10 +2041,6 @@ namespace Loam
                         Melt = melt,
                     };
                 }
-
-                Stats[0] = mass;
-                Stats[1] = units;
-                Stats[2] = going;
             }
         }
     }

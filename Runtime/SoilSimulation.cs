@@ -1,12 +1,77 @@
 using System;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
 namespace Loam
 {
+    /// <summary>
+    /// A set of cells of the grid: a bit for every cell. Adding a cell is a few instructions, and the cells come out in
+    /// the order of their numbers — bottom layers first — with nothing to sort. (It was a hash table, read out and
+    /// sorted every tick; waking cells was most of what a tick cost.)
+    /// </summary>
+    internal unsafe struct CellSet : IDisposable
+    {
+        [NativeDisableContainerSafetyRestriction] private NativeArray<ulong> _bits;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<int> _count;
+
+        public CellSet(int cells, Allocator allocator)
+        {
+            _bits = new NativeArray<ulong>((cells + 63) >> 6, allocator);
+            _count = new NativeArray<int>(1, allocator);
+        }
+
+        public bool IsCreated => _bits.IsCreated;
+        public int Count => _count[0];
+        public bool IsEmpty => _count[0] == 0;
+        public int Words => _bits.Length;
+        public ulong Word(int w) => _bits[w];
+
+        public void Add(int cell)
+        {
+            var w = cell >> 6;
+            var bit = 1UL << (cell & 63);
+            var was = _bits[w];
+            if ((was & bit) != 0) return;
+            _bits[w] = was | bit;
+            _count[0]++;
+        }
+
+        public void Clear()
+        {
+            UnsafeUtility.MemClear(_bits.GetUnsafePtr(), (long)_bits.Length * sizeof(ulong));
+            _count[0] = 0;
+        }
+
+        /// <summary>Takes everything out of <paramref name="other"/> into this set (which is emptied first).</summary>
+        public void TakeFrom(ref CellSet other)
+        {
+            UnsafeUtility.MemCpy(_bits.GetUnsafePtr(), other._bits.GetUnsafePtr(), (long)_bits.Length * sizeof(ulong));
+            _count[0] = other._count[0];
+            other.Clear();
+        }
+
+        /// <summary>The cells in the set, in the order of their numbers.</summary>
+        public NativeArray<int> ToArray(Allocator allocator)
+        {
+            var cells = new NativeArray<int>(_count[0], allocator, NativeArrayOptions.UninitializedMemory);
+            var n = 0;
+            for (var w = 0; w < _bits.Length; w++)
+            for (var bits = _bits[w]; bits != 0; bits &= bits - 1)
+                cells[n++] = (w << 6) + math.tzcnt(bits);
+            return cells;
+        }
+
+        public void Dispose()
+        {
+            if (_bits.IsCreated) _bits.Dispose();
+            if (_count.IsCreated) _count.Dispose();
+        }
+    }
+
     /// <summary>Something visible happened in the soil: a crack before a collapse, or ground starting to pour.</summary>
     public struct SoilEvent
     {
@@ -42,11 +107,12 @@ namespace Loam
     public sealed class SoilSimulation : IDisposable
     {
         public const int MaxCellsPerTick = 40000;
+        /// <summary>How many levels down the column beside it a surface cell looks for the ground it would slide onto.</summary>
+        public const int SlideReach = 8;
 
         private readonly VoxelGrid _g;
-        private NativeParallelHashSet<int> _active;
+        private CellSet _active, _work;
         private NativeParallelHashMap<int, float> _pending;
-        private NativeList<int> _work;
         private NativeList<int> _changed;
         private NativeList<SoilEvent> _events;
         private NativeList<SoilEmit> _emits;
@@ -59,9 +125,9 @@ namespace Loam
         public SoilSimulation(VoxelGrid grid, GroundPalette palette)
         {
             _g = grid;
-            _active = new NativeParallelHashSet<int>(1 << 16, Allocator.Persistent);
+            _active = new CellSet(grid.Length, Allocator.Persistent);
+            _work = new CellSet(grid.Length, Allocator.Persistent);
             _pending = new NativeParallelHashMap<int, float>(1024, Allocator.Persistent);
-            _work = new NativeList<int>(1 << 14, Allocator.Persistent);
             _changed = new NativeList<int>(1 << 14, Allocator.Persistent);
             _events = new NativeList<SoilEvent>(256, Allocator.Persistent);
             _emits = new NativeList<SoilEmit>(256, Allocator.Persistent);
@@ -82,7 +148,7 @@ namespace Loam
         public Vector2 ProtectCenter { get; set; }
         public float ProtectRadius { get; set; }
 
-        public int ActiveCount => _active.Count();
+        public int ActiveCount => _active.Count;
         public NativeList<int> Changed => _changed;
         public NativeList<SoilEvent> Events => _events;
         /// <summary>Ground that left the grid as grains this tick (hybrid mode).</summary>
@@ -110,6 +176,137 @@ namespace Loam
         public void Activate(int index)
         {
             if (_g.Density[index] > 0) _active.Add(index);
+        }
+
+        /// <summary>
+        /// The ground in this box of cells (inclusive) was changed from outside — dug, blasted, poured in: wakes it and
+        /// every cell whose rules read it (a cell further out sideways, one level lower, <see cref="SlideReach"/> levels
+        /// higher). Use this after an edit; <see cref="ActivateRegion"/> wakes exactly the box it is given.
+        /// </summary>
+        public void ActivateAround(Vector3Int min, Vector3Int max) =>
+            ActivateRegion(min - new Vector3Int(1, 1, 1), max + new Vector3Int(1, SlideReach, 1));
+
+        /// <summary>
+        /// Wakes only ground that has been disturbed in this box (inclusive) — loose ground: what was moved, poured or
+        /// broken up — and what stands right round it; untouched ground sleeps on. For a host that has loaded a grid
+        /// without the simulation's state (<see cref="Restore"/> is the better way): waking every cell instead
+        /// (<see cref="ActivateRegion"/>) judges, for the first time, ground that held only because nothing had ever
+        /// touched it — the roof of a buried cavity, a steep natural bank — and brings it down.
+        /// </summary>
+        public int ActivateDisturbed(Vector3Int min, Vector3Int max)
+        {
+            var x0 = Mathf.Max(1, min.x); var x1 = Mathf.Min(_g.SizeX - 2, max.x);
+            var y0 = Mathf.Max(1, min.y); var y1 = Mathf.Min(_g.SizeY - 2, max.y);
+            var z0 = Mathf.Max(1, min.z); var z1 = Mathf.Min(_g.SizeZ - 2, max.z);
+            var woken = 0;
+            int stride = _g.SizeX * _g.SizeZ, sx = _g.SizeX;
+            for (var y = y0; y <= y1; y++)
+            for (var z = z0; z <= z1; z++)
+            for (var x = x0; x <= x1; x++)
+            {
+                var i = _g.Index(x, y, z);
+                if (_g.Density[i] == 0 || (_g.Loose[i] & GroundFlags.Loose) == 0) continue;
+                woken++;
+                _active.Add(i);
+                // …and the cells right round it: ground lying against moved ground is judged with it.
+                for (var dy = -1; dy <= 1; dy++)
+                {
+                    var b = i + dy * stride;
+                    if (_g.Density[b] > 0) _active.Add(b);
+                    if (_g.Density[b - 1] > 0) _active.Add(b - 1);
+                    if (_g.Density[b + 1] > 0) _active.Add(b + 1);
+                    if (_g.Density[b - sx] > 0) _active.Add(b - sx);
+                    if (_g.Density[b + sx] > 0) _active.Add(b + sx);
+                }
+            }
+
+            return woken;
+        }
+
+        // ------------------------------------------------------------------ saving
+
+        private const uint StateMagic = 0x4C534F31; // "LSO1"
+
+        /// <summary>
+        /// What the simulation knows beyond the grid — which cells are awake, which cracks are waiting to give way and
+        /// when — as bytes to keep with a saved grid. Restored (<see cref="Restore"/>), the ground goes on exactly as it
+        /// was: what was moving moves, what lay still lies still. <paramref name="time"/>: the clock <see cref="Step"/> is given.
+        /// </summary>
+        public byte[] Capture(float time)
+        {
+            // (In the order of the cells: the same state is the same bytes, whatever order the tables hold it in.)
+            var active = _active.ToArray(Allocator.Temp);
+            var keys = _pending.GetKeyArray(Allocator.Temp);
+            keys.Sort();
+            using var stream = new System.IO.MemoryStream(36 + active.Length * 4 + keys.Length * 8);
+            using var w = new System.IO.BinaryWriter(stream);
+            w.Write(StateMagic);
+            w.Write(_g.SizeX); w.Write(_g.SizeY); w.Write(_g.SizeZ);
+            w.Write(_tick);
+            w.Write(time);
+            w.Write(active.Length);
+            for (var k = 0; k < active.Length; k++) w.Write(active[k]);
+            w.Write(keys.Length);
+            for (var k = 0; k < keys.Length; k++)
+            {
+                w.Write(keys[k]);
+                w.Write(_pending[keys[k]]); // by the clock written above: the clock after a load may be another one
+            }
+
+            w.Flush();
+            active.Dispose();
+            keys.Dispose();
+            return stream.ToArray();
+        }
+
+        /// <summary>
+        /// Puts back what <see cref="Capture"/> took (over the same grid, loaded the way it was saved). False — and
+        /// nothing is changed — when the bytes are not a state of a grid this size.
+        /// </summary>
+        public bool Restore(byte[] state, float time)
+        {
+            if (state == null || state.Length < 32) return false;
+            try
+            {
+                using var r = new System.IO.BinaryReader(new System.IO.MemoryStream(state));
+                if (r.ReadUInt32() != StateMagic) return false;
+                if (r.ReadInt32() != _g.SizeX || r.ReadInt32() != _g.SizeY || r.ReadInt32() != _g.SizeZ) return false;
+                var tick = r.ReadUInt32();
+                var saved = r.ReadSingle();
+                if (float.IsNaN(saved) || float.IsInfinity(saved)) return false;
+                var cells = _g.Length;
+                var activeCount = r.ReadInt32();
+                if (activeCount < 0 || (long)activeCount * 4 > state.Length) return false;
+                var active = new int[activeCount];
+                for (var k = 0; k < activeCount; k++)
+                {
+                    active[k] = r.ReadInt32();
+                    if (active[k] < 0 || active[k] >= cells) return false;
+                }
+
+                var pendingCount = r.ReadInt32();
+                if (pendingCount < 0 || (long)pendingCount * 8 > state.Length) return false;
+                var pendingCell = new int[pendingCount];
+                var pendingIn = new float[pendingCount];
+                for (var k = 0; k < pendingCount; k++)
+                {
+                    pendingCell[k] = r.ReadInt32();
+                    pendingIn[k] = r.ReadSingle();
+                    if (pendingCell[k] < 0 || pendingCell[k] >= cells || float.IsNaN(pendingIn[k]) || float.IsInfinity(pendingIn[k])) return false;
+                }
+
+                _tick = tick;
+                _active.Clear();
+                _pending.Clear();
+                for (var k = 0; k < activeCount; k++) _active.Add(active[k]);
+                // (The same clock: the very moments that were saved. Another clock: as long from now as they were then.)
+                for (var k = 0; k < pendingCount; k++) _pending.TryAdd(pendingCell[k], time == saved ? pendingIn[k] : time + (pendingIn[k] - saved));
+                return true;
+            }
+            catch (System.IO.EndOfStreamException)
+            {
+                return false;
+            }
         }
 
         /// <summary>One tick at <paramref name="time"/> seconds. Results in <see cref="Changed"/>, <see cref="Events"/>.</summary>
@@ -168,9 +365,9 @@ namespace Loam
             public NativeArray<byte> Density, Material, Loose, LiquidType, LiquidAmount;
             [ReadOnly] public NativeArray<byte> Granular, Cohesion;
             [ReadOnly] public NativeArray<float> ReposeTan;
-            public NativeParallelHashSet<int> Active;
+            public CellSet Active, Work;
             public NativeParallelHashMap<int, float> Pending;
-            public NativeList<int> Work, Changed;
+            public NativeList<int> Changed;
             public NativeList<SoilEvent> Events;
             public NativeList<SoilEmit> Emits;
             public NativeArray<int> Budget;
@@ -190,6 +387,8 @@ namespace Loam
             private const int CreepUnits = 10;
             /// <summary>The smallest slide that leaves the grid as grains (density units to move in one tick).</summary>
             private const int SlumpUnits = 128;
+            /// <summary>How many levels down the column beside it a surface cell looks for the ground it would slide onto.</summary>
+            private const int SlideReach = SoilSimulation.SlideReach;
 
             private int Stride => SizeX * SizeZ;
 
@@ -202,17 +401,24 @@ namespace Loam
 
             public void Execute()
             {
-                Work.Clear();
                 // Stale cracks (cells that emptied meanwhile) are dropped only when the table gets huge; clearing it routinely
                 // would restart every crack timer and leave ground hanging forever.
                 if (Pending.Count() > 1 << 18) Pending.Clear();
-                foreach (var i in Active) Work.Add(i);
-                Active.Clear();
-                Work.Sort(); // Y-major index: bottom layers first, so a falling column moves in one tick
-                var budget = math.min(Work.Length, MaxCellsPerTick);
-                for (var w = budget; w < Work.Length; w++) Active.Add(Work[w]); // over budget: next tick
-
-                for (var w = 0; w < budget; w++) Process(Work[w]);
+                // What was awake is this tick's work; what the work wakes is the next tick's. The cells come in the order
+                // of their numbers — Y-major: bottom layers first, so a falling column moves in one tick.
+                Work.TakeFrom(ref Active);
+                var left = MaxCellsPerTick;
+                for (var w = 0; w < Work.Words; w++)
+                for (var bits = Work.Word(w); bits != 0; bits &= bits - 1)
+                {
+                    var i = (w << 6) + math.tzcnt(bits);
+                    if (left > 0)
+                    {
+                        left--;
+                        Process(i);
+                    }
+                    else Active.Add(i); // over budget: next tick
+                }
             }
 
             private void Process(int i)
@@ -319,7 +525,7 @@ namespace Loam
                     var height = 0f;
                     var lowestAir = n;
                     var c = n;
-                    for (var s = 0; s <= 8 && y - s >= 1; s++, c -= Stride)
+                    for (var s = 0; s <= SlideReach && y - s >= 1; s++, c -= Stride)
                     {
                         if (Density[c] < Iso)
                         {
@@ -378,8 +584,7 @@ namespace Loam
                     Move(i, target, (byte)move);
                     if (d >= Iso && move >= 96 && (math.hash(new uint2((uint)i, Tick)) & 3) == 0) Emit(x, y, z, 1, Material[target]);
                     WakeAround(i, x, y, z);
-                    Active.Add(target);
-                    Active.Add(target - Stride);
+                    WakeAround(target, nx, target / Stride, nz); // what it landed on, under and round it, changed too
                     return;
                 }
             }
@@ -412,7 +617,13 @@ namespace Loam
                 Changed.Add(to);
             }
 
-            /// <summary>Wakes the cell, its 4 side neighbours, the layer below (new surface) and above (support changed).</summary>
+            /// <summary>
+            /// Wakes every cell whose rules read this one: the cell, the layer below (new surface) and above (support
+            /// changed), its 4 side neighbours on those levels — and the top of each column beside it up to
+            /// <see cref="SlideReach"/> levels higher: a surface cell slides by the height of the column beside it, read
+            /// that far down. (Woken one level up only, a cohesive bank beside ground that had sunk slept on over a drop
+            /// it could not hold: "nothing is awake" did not mean "everything holds".)
+            /// </summary>
             private void WakeAround(int i, int x, int y, int z)
             {
                 Active.Add(i);
@@ -426,6 +637,24 @@ namespace Loam
                     if (x < SizeX - 1 && Density[b + 1] > 0) Active.Add(b + 1);
                     if (z > 0 && Density[b - SizeX] > 0) Active.Add(b - SizeX);
                     if (z < SizeZ - 1 && Density[b + SizeX] > 0) Active.Add(b + SizeX);
+                }
+
+                if (x > 0) WakeTopAbove(i - 1, y);
+                if (x < SizeX - 1) WakeTopAbove(i + 1, y);
+                if (z > 0) WakeTopAbove(i - SizeX, y);
+                if (z < SizeZ - 1) WakeTopAbove(i + SizeX, y);
+            }
+
+            /// <summary>The surface cell of a column, if it lies 2 … <see cref="SlideReach"/> levels above <paramref name="y"/>.</summary>
+            private void WakeTopAbove(int c, int y)
+            {
+                for (var s = 2; s <= SlideReach && y + s < SizeY - 1; s++)
+                {
+                    var b = c + s * Stride;
+                    if (Density[b] < Iso) return;                    // the column's top is lower: woken with the three levels
+                    if (Density[b + Stride] >= Iso) continue;        // ground on top of it: not the surface yet
+                    Active.Add(b);
+                    return;
                 }
             }
 

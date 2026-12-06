@@ -1,8 +1,8 @@
 {
   "name": "dev.loam.ground",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Loam — diggable ground",
-  "description": "Diggable voxel ground for Unity: a density grid meshed smooth (surface nets, relaxed), dug, scooped and blasted, with soil that slides to its angle of repose, loose grains that fly and settle, and pieces that break off and fall.",
+  "description": "Diggable voxel ground for Unity: a density grid meshed smooth (surface nets, relaxed), dug, scooped and blasted, with soil that slides to its angle of repose, loose ground that flies — as grains and as lumps that break up where they land — and settles, pieces that break off and fall, and the whole of it saved and restored.",
   "unity": "6000.0",
   "license": "MIT",
   "keywords": [
@@ -26,6 +26,11 @@
       "displayName": "Quarry",
       "description": "A hill of soil over clay over rock to dig and blast; the soil left hanging slumps.",
       "path": "Samples~/Quarry"
+    },
+    {
+      "displayName": "Lab",
+      "description": "Live ground (grid, soil and grains together) with switches: lumps of thrown ground that break up as they land, saving and restoring in the middle of a blast, and the old way of saving to compare.",
+      "path": "Samples~/Lab"
     },
     {
       "displayName": "Water On Ground",
