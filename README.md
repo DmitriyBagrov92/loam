@@ -1,219 +1,283 @@
-# Loam — diggable ground
+# Loam — diggable ground for Unity
 
-Voxel ground for Unity that you can dig, scoop and blast, and that behaves like ground afterwards: soil left
-hanging slumps, a heap slides to its angle of repose, a piece cut off from the rest breaks free, loose clods fly and
-settle back into the ground. A density grid with materials, meshed smooth, edited by a handful of operations and kept
-in motion by Burst jobs.
+[![Version](https://img.shields.io/badge/version-0.2.1-2f6f4f)](CHANGELOG.md)
+[![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
+[![Tests](https://img.shields.io/badge/tests-189%20passing-brightgreen)](#testing)
 
-- **A smooth surface from voxels.** Surface nets, relaxed over their neighbours — a ramp of half-metre steps is drawn
-  as a slope — with optional small relief on top; chunks share their border vertices: no seams.
-- **Dig, scoop, blast, pour.** `VoxelEditor`: a ball dug out by a tool that breaks ground up to its own hardness, a
-  shovel's scoop with a flat floor, a blast (a ball or a cone), loose ground poured back in.
-- **Soil that moves.** `SoilSimulation`: granular materials slump when undercut beyond the height they hold and slide
-  until they lie at their angle of repose; rock holds any shape, and broken rock is rubble that settles too. Cells sleep
-  until something next to them changes.
-- **Pieces that break off.** `IslandFinder` finds ground no longer joined to the rest after an edit.
-- **Clods and grains.** `GranularSolver`: loose ground thrown as particles that collide with the grid, roll, come to
-  rest and are taken back into it.
-- **Clods of every size.** Thrown ground is not all single grains: with `ClumpSettings`, some of it flies as lumps —
-  each one piece, several grains' worth of ground — that break into smaller ones where they land hard, and those into
-  grains: in two at the speed that just breaks them, into single grains at twice that. Clay holds better than dry soil,
-  broken rock does not lump at all. A lump is one grain of the solver until it breaks, so it costs less than the
-  grains it is made of. Off unless asked for.
-- **Clods that go in smoothly.** A clod lies, goes flat and sinks into the ground in one motion, however the ground under
-  it moves meanwhile; it is drawn on a point and a normal that follow the ground (the host's drawn ground, or the
-  density) smoothly.
-- **Rest that stays rest.** Ground that has come to rest is where the rules leave it: waking it again moves nothing.
-  And the whole ground — grid, soil, every grain in flight — is saved and put back as bytes (`LiveGround.Capture` /
-  `Restore`): what lay still lies still, what was moving goes on from the very moment.
-- **Materials.** A palette of your own: hardness, colour, granular or rock, angle of repose, cohesion.
-- **A view to start with.** `GroundView` cuts the grid into chunk meshes with colliders and redraws the chunks an edit
-  touched; `GrainView` draws the grains; plain lit shaders colour both by their materials. A game brings its own
-  shaders and chunks.
+Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
+heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands,
+and goes back into the ground. A density grid with materials, meshed smooth, edited by a few operations and kept in
+motion by Burst jobs.
 
-MIT licence. Unity 6 (6000.0+), Burst, Collections, Mathematics. The logic is render-pipeline-agnostic; the package's
-own shader is for URP.
+![Two blasts and a trench in the demo hill](Documentation~/images/quarry.png)
+
+## Contents
+
+- [Features](#features)
+- [Gallery](#gallery)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Core concepts](#core-concepts)
+- [Samples](#samples)
+- [API overview](#api-overview)
+- [Performance](#performance)
+- [Limitations](#limitations)
+- [Testing](#testing)
+- [Development](#development)
+- [License](#license)
+
+## Features
+
+- **Smooth surface from voxels.** Surface nets, relaxed over their neighbours, with optional fine relief. Chunks share
+  border vertices — no seams.
+- **Dig, scoop, blast, pour.** Tools that break ground up to their own hardness, a shovel scoop with a flat floor,
+  spherical and cone-shaped blasts, loose ground poured back in.
+- **Soil that moves.** Granular materials slump when undercut beyond the height they can hold and slide until they
+  rest at their angle of repose. Rock keeps any shape; broken rock settles as rubble. Cells sleep until something next
+  to them changes.
+- **Grains and lumps.** Moving ground becomes particles that collide with the grid, roll, pile up and return to it.
+  Optionally, part of the thrown ground flies as lumps — single bodies carrying several grains' worth — that break
+  apart on hard landings. A lump costs one particle until it breaks.
+- **Smooth settling.** A landed clod sinks and flattens into the ground in one continuous motion, however the ground
+  under it changes; it follows the host's drawn surface at a bounded rate, so mesh rebuilds never make it jitter.
+- **Rest stays rest.** Ground that has settled does not move when woken again.
+- **Save and restore.** The whole state — grid, soil activity, every grain in flight — round-trips as bytes. What lay
+  still stays still; what was moving carries on from the same moment.
+- **Your materials.** Hardness, colour, granular or rigid, angle of repose, cohesion.
+- **A view to start with.** Chunk meshes with colliders, instanced grains, and plain URP shaders. Games typically bring
+  their own look.
+
+## Gallery
 
 | | |
 |---|---|
-| ![A hill of soil](Documentation~/images/hill.png) | The demo hill: soil over clay over rock, as the mesher draws the untouched grid. |
-| ![The hill after two blasts and a trench](Documentation~/images/quarry.png) | After two blasts and a trench dug at its foot: the craters go through the soil and the clay (the red) into the rock; the soil left on their rims has slumped until it lay still. |
+| ![The demo hill, untouched](Documentation~/images/hill.png) | ![The same hill after two blasts and a trench](Documentation~/images/quarry.png) |
+| The demo hill: soil over clay over rock, as the mesher draws the untouched grid. | After two blasts and a trench: the craters cut through soil and clay (red) into rock; the rims have slumped to rest. |
+| ![A blast with lumps](Documentation~/images/clods.png) | ![Each lump in its own colour](Documentation~/images/clods-colours.png) |
+| A blast with lumps enabled: about half of the ejecta flies as lumps of 3–10 grains' worth. | The same moment with every lump tinted (`GrainView.TintClumps`); single grains dimmed. |
+| ![The banks of a pit coming down](Documentation~/images/bank.png) | ![Clods going into the ground](Documentation~/images/settle.png) |
+| A pit cut into the hillside: its banks collapse and fill it. | Four moments 0.8 s apart: the clods land, flatten and go into the ground without a jump. |
+| ![Saved at rest, loaded two ways](Documentation~/images/rest.png) | ![Saved mid-blast, loaded two ways](Documentation~/images/flight.png) |
+| Saved at rest. Left: only the grid kept, every cell woken on load — untouched ground (a buried hollow's roof) collapses. Right: state restored — nothing moves. | Saved mid-blast. Left: grains dropped into the grid to save. Right: state restored — the clods fly on. |
 
-| ![A blast with lumps](Documentation~/images/clods.png) | A blast with lumps on: about half the thrown ground flies as bigger pieces, 3–10 grains' worth each. |
-| ![Each lump in its own colour](Documentation~/images/clods-colours.png) | The same, with every lump painted its own colour (`GrainView.TintClumps`) and single grains dimmed. |
-| ![A pit's banks coming down](Documentation~/images/bank.png) | A pit cut into the hillside: its banks come down and fill it, lumps among the grains. |
-| ![Saved at rest, loaded two ways](Documentation~/images/rest.png) | Ground saved at rest and loaded two ways. Left, the old way — the grid alone is kept and every cell is woken: ground that nothing had ever touched (the roof of a buried hollow) is judged for the first time and comes down. Right, the state is restored: not a cell moves. |
-| ![Saved in the middle of a blast](Documentation~/images/flight.png) | Saved in the middle of a blast. Left, the old way: the grains are dropped into the grid where they were and the ground has to settle again. Right, restored: grains and lumps fly on from where they were. |
+All images are the package alone: the Lab sample, a sun and the package's plain shaders. The labels in the
+comparisons are drawn by the sample.
 
-(The package itself on bare ground — the sample scenes, a sun, the package's plain shaders. Nothing is drawn in
-afterwards; the captions and counters are the lab's own.)
+## Requirements
 
-## Install
+- Unity 6 (6000.0 or newer)
+- Burst, Collections and Mathematics (installed automatically as dependencies)
+- URP for the included shaders; the simulation itself is render-pipeline agnostic
 
-Package Manager → *Add package from git URL*:
+## Installation
+
+**Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git
+https://github.com/DmitriyBagrov92/loam.git#v0.2.1
 ```
 
-## The demos
+Or add it to `Packages/manifest.json`:
 
-Package Manager → Loam → Samples → Import.
+```json
+{
+  "dependencies": {
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.2.1"
+  }
+}
+```
 
-**Quarry.** Put `QuarryDemo` on an empty object in a URP scene with a directional light and a camera looking at it
-(the hill is 36 × 36 m, from the object's position towards +x and +z, about 16 m high) and press Play. Left mouse
-button digs where you point (a tool that breaks soil and clay, not rock); right mouse button sets off a blast. Dig
-under a slope and watch the soil above it come down.
+Pin a tag (`#v0.2.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+each version brings.
 
-**Lab.** Live ground — grid, soil and grains run together — with switches. Put `ClodLab` on an empty object the same
-way (the hill is 32 × 32 m). Left mouse button digs, right blasts. *Lumps* switches the bigger pieces of thrown ground
-on and off; *Show lumps* paints every lump its own colour. *Save* takes the whole ground as bytes and *Load* puts it
-back — try it in the middle of a blast. *Save / Load the old way* does what a host did before the ground could be saved
-whole (grains dropped into the grid, every cell woken after loading), to compare: there is a hollow buried under the
-hill's side whose roof holds only until something judges it.
+## Quick start
 
-## Use
+`LiveGround` runs the grid, the soil and the grains together, the way a game would.
 
 ```csharp
 using Loam;
+using UnityEngine;
 
-// The materials (the byte in every cell is an index into these).
-var palette = new GroundPalette(new[]
+public sealed class MyGround : MonoBehaviour
 {
-    new GroundMaterial { Name = "Soil", Hardness = 1, Color = brown, Granular = true, ReposeAngle = 34f, CohesionHeight = 1 },
-    new GroundMaterial { Name = "Rock", Hardness = 3, Color = grey },
-    GroundMaterial.Bedrock(dark),
-});
+    LiveGround _ground;
 
-// The grid: density 0..255 per cell (128 is the surface), a material per cell.
-var grid = new VoxelGrid(sizeX, sizeY, sizeZ, voxelSize: 0.5f);
-for (…) { grid.Density[grid.Index(x, y, z)] = VoxelGrid.SurfaceDensity(surfaceHeightInCells, y); grid.Material[…] = …; }
+    void Start()
+    {
+        // Materials: the byte in every cell is an index into this palette.
+        var palette = new GroundPalette(new[]
+        {
+            new GroundMaterial { Name = "Soil", Hardness = 1, Color = new Color32(112, 90, 60, 255), Granular = true, ReposeAngle = 34f, CohesionHeight = 1 },
+            new GroundMaterial { Name = "Clay", Hardness = 2, Color = new Color32(150, 98, 66, 255), Granular = true, ReposeAngle = 48f, CohesionHeight = 3 },
+            new GroundMaterial { Name = "Rock", Hardness = 3, Color = new Color32(122, 122, 126, 255) },
+            GroundMaterial.Bedrock(new Color32(52, 52, 58, 255)),
+        });
 
-// Draw it (chunk meshes + colliders) and keep its soil moving.
-var view = gameObject.AddComponent<GroundView>();
-view.Show(grid, palette);
-var soil = new SoilSimulation(grid, palette);
+        // The grid: a density of 0..255 per cell (128 is the surface) and a material per cell.
+        var grid = new VoxelGrid(64, 40, 64, voxelSize: 0.5f);
+        for (var z = 0; z < 64; z++)
+        for (var x = 0; x < 64; x++)
+        for (var y = 0; y < 40; y++)
+        {
+            var i = grid.Index(x, y, z);
+            grid.Density[i] = VoxelGrid.SurfaceDensity(surface: 16f, y);
+            grid.Material[i] = (byte)(y < 2 ? 3 : y < 10 ? 2 : y < 14 ? 1 : 0);
+        }
 
-// Dig (strength: how much density a call takes, at most — 255 empties the ball at once), blast.
-var dug = VoxelEditor.DigSphere(grid, centreInCells, radiusInCells, strength: 255f, digPower: 2, palette.Hardness);
-var blown = VoxelEditor.Blast(grid, centreInCells, radiusInCells, maxHardness: 3, Vector3.zero, 0f, palette.Hardness);
-if (dug.Changed)
-{
-    view.MarkDirty(dug.Min, dug.Max);                                   // redraw what changed
-    soil.ActivateAround(dug.Min, dug.Max);                               // and let the soil round it move
+        _ground = new LiveGround(grid, palette, grains: 16384) { Origin = transform.position };
+        _ground.Grains.Clumps = ClumpSettings.Natural;            // lumps of thrown ground (off by default)
+
+        var view = gameObject.AddComponent<GroundView>();         // chunk meshes + colliders
+        view.Show(grid, palette);
+        _ground.Changed += view.MarkDirty;                         // redraw what moved
+        gameObject.AddComponent<GrainView>().Show(_ground.Grains, palette);
+    }
+
+    void Update() => _ground.Step(Time.deltaTime);
+
+    public void Dig(Vector3 point) => _ground.Dig(point, radius: 1.3f, power: 2);
+    public void Blast(Vector3 point) => _ground.Blast(point, radius: 3f, hardness: 3);
+
+    public byte[] Save() => _ground.Capture();                    // grid + soil + every grain, as of now
+    public bool Load(byte[] state) => _ground.Restore(state);     // false (and nothing changed) if not a valid state
+
+    void OnDestroy()
+    {
+        _ground.Grid.Dispose();
+        _ground.Dispose();
+    }
 }
-
-// Every so often (20 times a second, say):
-soil.Step(Time.time);
-foreach (var cell in soil.Changed) view.MarkDirty(cell);
 ```
 
-Positions for the editing operations are in cells (`world / voxelSize`); cell (x, y, z) is centred at the view's
-position + (x, y, z) · voxel size.
+## Core concepts
 
-### Ground, soil and grains together
+### The grid
 
-`LiveGround` runs the three the way a host does: ground that slumps or is thrown leaves the grid as grains, tumbles,
-piles up and goes back into the grid where it comes to rest.
+`VoxelGrid` holds density, material and flags per cell, plus two liquid bytes for hosts that keep water in the grid.
+A cell is solid above density 128. Editing positions are in cells (`world / voxelSize`); cell (x, y, z) is centred at
+the origin + (x, y, z) · voxel size.
 
-```csharp
-var ground = new LiveGround(grid, palette, grains: 16384) { Origin = transform.position };
-ground.Changed += view.MarkDirty;                       // redraw what moved
-gameObject.AddComponent<GrainView>().Show(ground.Grains, palette);
-ground.Grains.Clumps = ClumpSettings.Natural;           // some thrown ground flies as lumps (off by default)
+### Editing
 
-ground.Dig(worldPoint, radius: 1.3f, power: 2);
-ground.Blast(worldPoint, radius: 3f, hardness: 3);
-ground.Step(Time.deltaTime);                            // every frame
+`VoxelEditor` provides `DigSphere`, `Scoop`, `Blast`, `Deposit` and `SetStable`. Each returns a `DigResult` with the
+amount removed and the changed box. After an edit, wake the soil around it with `SoilSimulation.ActivateAround(min, max)`
+and redraw the box.
 
-byte[] saved = ground.Capture();                        // grid + soil + every grain, as it is this moment
-bool ok = ground.Restore(saved);                        // false, and nothing changed, if the bytes are not a state
-```
+### Soil
 
-A game with rules of its own runs `SoilSimulation` and `GranularSolver` itself, as `LiveGround` does in a page of code.
+`SoilSimulation` steps an active set of cells (20 ticks a second is typical). A change wakes every cell whose rule reads
+it, so when nothing is awake, everything holds. Moves that are large enough leave the grid as grains (set
+`ParticleBudget` to allow it); small slope corrections creep cell by cell.
 
-**Lumps.** `ClumpSettings`: the share of thrown ground that flies as lumps, how many grains' worth a lump is, and the
-speed of a blow that breaks one (cohesive materials hold better). `EmitVolume` makes lumps of neighbouring grains as it
-throws them; `AddLump` adds one of your own. A lump breaks when it lands hard — on the ground or on grains lying still
-— into pieces that share its ground to the unit and start inside the room it took; a lump too big to lie among the
-grains breaks however softly it lands; in water, or pushed by a body, a lump falls apart into its grains. With no room
-in the pool for the pieces it stays whole.
+### Grains and lumps
 
-**Saving.** Keep the state, not only the grid: `SoilSimulation.Capture` / `Restore` (which cells are awake, which
-cracks are waiting and for how long) and `GranularSolver.Capture` / `Restore` (every grain, lumps included) — or all
-of it with `LiveGround`. Restored bytes are checked whole before anything is taken. A host that has only a saved grid
-wakes what was disturbed, not everything: `SoilSimulation.ActivateDisturbed`. Waking every cell (`ActivateRegion` over
-the whole grid) judges ground that held only because nothing had ever touched it — the roof of a buried hollow, a
-steep natural bank — and brings it down: ground over a gap falls once it is judged, cohesion only makes it wait.
+`GranularSolver` is a position-based particle solver in Burst jobs. Grains collide with the density field and with
+each other, sleep when at rest, and hand their ground back to the grid gradually as they flatten into it.
 
-### Water on it
+`ClumpSettings` controls lumps: the share of thrown ground that flies as lumps, how many grains' worth a lump carries,
+and the impact speed that breaks one (cohesive materials hold better). `EmitVolume` forms lumps from neighbouring
+grains; `AddLump` adds one directly. A lump splits in two at the breaking speed and into single grains at twice that;
+the pieces share its ground exactly. Lumps fall apart in water or when pushed by a body; rubble never lumps.
 
-Loam knows nothing of water, and the water package [Rill](https://github.com/DmitriyBagrov92/rill) nothing of voxels. The
-sample **Water On Ground** is the file that joins them (it needs both packages): `VoxelLiquidGround` tells Rill where
-every column's open gaps are — on the mesh that is drawn, caves and pockets included — and mirrors the water into
-the grid's `LiquidType` / `LiquidAmount` bytes. `VoxelLiquid.Create(grid, flowRates, palette.Granular)` makes the field.
+### Going into the ground
 
-## What is in it
+A grain that comes to rest lands, flattens and is absorbed. If your game draws its own surface (smoothed or eased
+meshes), tell each settling grain where that surface is by setting `SoilParticle.To`, `Normal` and `FlagHasTo`. Loam
+follows those values at bounded rates — slowly up and sideways, quickly down — so a clod never jitters when the mesh
+under it is rebuilt, and never hangs over ground that has sunk.
 
-| | |
+### Saving and restoring
+
+`SoilSimulation.Capture/Restore` keeps which cells are awake and which cracks are waiting; `GranularSolver.Capture/
+Restore` keeps every grain and lump; `LiveGround.Capture/Restore` does all of it with the grid. States are validated
+before anything is applied. A host that only has a saved grid should call `SoilSimulation.ActivateDisturbed` rather
+than waking every cell: waking untouched ground judges it for the first time, and unsupported ground — such as the roof
+of a buried hollow — will fall.
+
+### Water
+
+Loam knows nothing of water, and the water package [Rill](https://github.com/DmitriyBagrov92/rill) knows nothing of
+voxels. The **Water On Ground** sample joins them: `VoxelLiquidGround` tells Rill where each column's open gaps are and
+mirrors the water into the grid's liquid bytes.
+
+## Samples
+
+Import from **Package Manager → Loam → Samples**. Each sample goes on an empty GameObject in a URP scene with a
+directional light and a camera.
+
+| Sample | What it shows |
 |---|---|
-| `VoxelGrid` | The cells: density, material, flags (loose, bound), liquid bytes for a host that keeps water in them; managed arrays and their native views for jobs. |
-| `SurfaceNetsJob`, `SurfaceNetsMesher` | The mesh of a chunk (Burst, straight into `Mesh.MeshData`; and a managed twin for tools and tests): positions, normals, the weights of up to eight materials, how loose the ground is. |
-| `SurfaceRelax`, `TerrainSurface`, `TerrainDetail` | The smoothing of the surface, the height of the drawn mesh over a point, the small relief. |
-| `TerrainEase` | Easing: a rebuilt chunk's vertices move to their new places over a moment instead of jumping (a second vertex stream for a shader that wants it). |
-| `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `SetStable`, soft-edged cuts. |
-| `SoilSimulation` | Slumping and sliding of loose and granular ground, cell by cell, on an active set; its state saved and restored. |
-| `GranularSolver`, `ClumpSettings` | Particles of ground: thrown, colliding with the grid, settling, given back to it; some of them lumps that break into smaller pieces where they land; saved and restored. |
-| `LiveGround` | Grid, soil and grains run together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`. |
-| `IslandFinder` | Ground cut off from the rest. |
-| `FreshCuts`, `CrackPattern`, `SoftMask`, `TurfCover`, `TerrainProjection`, `GroundFlags` | Helpers a game's look is built from: where the ground was cut lately, cracks, soft masks, what is left of a lawn, projecting points onto the surface. |
-| `GroundView`, shader `Loam/Ground` | Chunks, colliders and a plain lit look, to start with. |
-| `GrainView`, shader `Loam/Grain` | The grains drawn as instances of one lumpy mesh, coloured by material, flattened as they go into the ground. |
+| **Quarry** | A 36 × 36 m hill of soil over clay over rock. Left mouse button digs (soil and clay, not rock); right mouse button blasts. |
+| **Lab** | Live ground with switches: lumps on/off, tint lumps, save/load at any moment, and the old save path (grid only) for comparison. A buried hollow shows what waking untouched ground does. |
+| **Water On Ground** | The bridge to [Rill](https://github.com/DmitriyBagrov92/rill) (requires `dev.rill.water`). |
 
-## Limits
+## API overview
 
-- A fixed grid, made once; a cell is half a metre in the game it was written for.
-- The mesh carries the weights of the first eight materials.
-- `GroundView` and `GrainView` draw plainly; easing, textures, grass and wetness are a host's own.
-- The package's shaders are URP (Forward).
-- A lump is no wider than 0.44 of a cell (the ground's collision takes a grain for smaller than half a cell); one too
-  big for the grains' neighbour search takes no part in the contacts between grains until it lands and breaks.
+| Type | Purpose |
+|---|---|
+| `VoxelGrid` | Cells: density, material, flags, liquid bytes; managed arrays with native views for jobs. |
+| `GroundPalette`, `GroundMaterial` | Material definitions: hardness, colour, granular, angle of repose, cohesion. |
+| `SurfaceNetsJob`, `SurfaceNetsMesher` | Chunk meshing (Burst into `Mesh.MeshData`, and a managed twin), with material weights and looseness per vertex. |
+| `SurfaceRelax`, `TerrainSurface`, `TerrainDetail`, `TerrainEase` | Surface smoothing, height queries, fine relief, eased rebuilds. |
+| `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `SetStable`. |
+| `SoilSimulation` | Slumping and sliding; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
+| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Capture`/`Restore`. |
+| `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`. |
+| `IslandFinder` | Ground cut off from the rest after an edit. |
+| `FreshCuts`, `CrackPattern`, `SoftMask`, `TurfCover`, `TerrainProjection`, `GroundFlags` | Building blocks for a game's look. |
+| `GroundView` + `Loam/Ground` | Chunk meshes, colliders and a plain lit shader. |
+| `GrainView` + `Loam/Grain` | Instanced grains coloured by material, flattened as they go in. |
+
+## Performance
+
+One step of the grain solver, measured in the Editor (Burst, safety checks on; a built Player is faster), on the same
+amount of thrown ground:
+
+| Ground thrown | 0.1.0 | 0.2.1 | 0.2.1 with lumps |
+|---|---:|---:|---:|
+| 8,000 grains' worth, in flight | 1.9 ms | 1.0 ms | 0.6 ms |
+| 16,000, in flight | 3.4 ms | 1.8 ms | 1.1 ms |
+| 32,000, in flight | 6.7 ms | 3.2 ms | 1.8 ms |
+| 16,000, settling heap | 3.0 ms | 1.6 ms | 1.7 ms |
+
+With lumps, the same ground is about half as many particles in the air. The soil tick takes 23–40 % less time than in
+0.1.0 for the same work.
+
+## Limitations
+
+- The grid has a fixed size, set at creation.
+- Meshes carry weights for the first eight materials.
+- `GroundView` and `GrainView` are deliberately plain; texturing, grass, wetness and mesh easing are left to the host.
+- The included shaders target URP (Forward).
+- A lump is at most 0.44 of a cell across. Lumps too large for the neighbour search skip grain–grain contacts until
+  they land and break.
 - A saved state fits a grid of the same size and a pool with room for the saved grains.
+- The edge strip of the grid is not simulated: ground that slides into it leaves the field (counted in
+  `SoilSimulation.SpilledUnits`).
 
-## Speed
+## Testing
 
-Measured in the Editor (Burst, safety checks on; a Player is faster), one step of the grains, against 0.1.0:
+189 EditMode tests in `Tests/Editor`, covering:
 
-| ground thrown | 0.1.0 | 0.2.0 | 0.2.0 with lumps |
-|---|---|---|---|
-| 8 000 grains' worth, in flight | 2.0 ms | 1.0 ms | 0.6 ms |
-| 16 000, in flight | 3.7 ms | 1.8 ms | 1.1 ms |
-| 32 000, in flight | 7.2 ms | 3.0 ms | 1.6 ms |
-| 16 000, a settling heap | 3.3 ms | 1.9 ms | 1.8 ms |
+- **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
+- **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
+  settled ground stays put when woken again (`RestTests`).
+- **Lumps** (`ClumpTests`) — one body in flight; breaking by impact speed; soft landings; share and size from the
+  settings; exact mass conservation; no tunnelling through ground or walls; full pools, water, bodies, ground dug away.
+- **Smooth settling** (`SettlingSmoothTests`) — every clod tracked by identity after blasts and poured loads: no hops,
+  jerks, swelling back or sudden turns, including when the host's surface normal swings every frame.
+- **Saving** (`SaveRestoreTests`) — restore at rest moves nothing; restore mid-motion carries on with all the ground;
+  pending cracks keep their timing; corrupt or mismatched states are refused without side effects.
 
-With lumps the same ground is about half as many grains in the air (8 554 for 16 000 grains' worth).
+Run them from the Test Runner with the package embedded (see below).
 
-The soil's tick takes 23–40 % less time for the same work, although a change now wakes more cells.
+## Development
 
-## Tests
+Clone the repository into a Unity project's `Packages` folder as `Packages/dev.loam.ground`. It becomes an embedded,
+editable package and its tests appear in the Test Runner. Please keep the tests green and add one for each fix.
 
-`Tests/Editor`: 189 tests — blasts and their hardness limits, the scoop's shape, smooth cuts, the meshing of soil, the
-projection onto the surface, borders between chunks, easing, fresh cuts, turf cover, and the soil: heaps settle at
-their angle of repose, undercut ground slumps, rock does not, pieces cut off are found.
+## License
 
-Rest (`RestTests`): ground that has settled does not move when all of it is woken again. Lumps (`ClumpTests`): a
-lump is one piece all the way through the air; a hard landing breaks it into pieces that share its ground and start
-inside it, the harder the blow the smaller; a small lump landing softly stays whole, a big one breaks into pieces that
-lie among the grains; the share and size follow the settings; no ground is lost or made; nothing goes through the
-ground or a wall; the pool full or nearly full; water, a body walking in, ground dug from under; a step of no time;
-saved in flight and restored bit for bit. Settling (`SettlingSmoothTests`): every clod is followed by name while the
-ground settles after blasts and poured loads — no clod that lies hops, is jerked aside, swells back from flat or turns at
-once, also when the host's drawn ground swings under it every frame. Saving (`SaveRestoreTests`):
-saved at rest and restored — not a cell moves in a minute, on four terrains; saved while it moves — it goes on and all
-the ground is there to the unit; a waiting crack keeps its wait; more cells awake than a tick judges; bytes that are
-not a state are refused and change nothing; the same state is the same bytes.
-
-## Working on it
-
-Clone the repository into a Unity project's `Packages` folder (`Packages/dev.loam.ground`): it is then an embedded
-package, editable, and its tests show in the Test Runner.
+[MIT](LICENSE.md)
