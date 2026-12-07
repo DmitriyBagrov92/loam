@@ -101,6 +101,12 @@ namespace Loam.Tests
             return t;
         }
 
+        /// <summary>
+        /// All the ground there was: in the grid, in the grains, and what slid out over the field's edge (the edge strip
+        /// is never simulated: ground sliding into it leaves the field — a rule of the field, not a loss).
+        /// </summary>
+        private static long Accounted(LiveGround ground, long spilledBefore = 0) => Mass(ground) + ground.Soil.SpilledUnits + spilledBefore;
+
         /// <summary>All the ground there is: in the grid and in the grains.</summary>
         private static long Mass(LiveGround ground)
         {
@@ -176,13 +182,14 @@ namespace Loam.Tests
             for (var t = 0f; t < savedAt; t += 1f / 30f) ground.Step(1f / 30f);
             Assert.Greater(ground.Grains.Count, 50, "grains are in the air at the moment of saving");
             Assert.Greater(ground.Soil.ActiveCount, 0, "and soil is awake");
-            Assert.AreEqual(all, Mass(ground), "(grid and grains together hold all the ground)");
+            Assert.AreEqual(all, Accounted(ground), "(grid and grains together hold all the ground)");
+            var spilledAtSave = ground.Soil.SpilledUnits;
             var state = ground.Capture();
             var twin = Twin(ground, state);
             Assert.AreEqual(ground.Grains.Count, twin.Grains.Count, "every grain is back in the air");
             Assert.AreEqual(ground.Grains.ClumpCount, twin.Grains.ClumpCount, "in the clumps it was in");
             Assert.AreEqual(ground.Soil.ActiveCount, twin.Soil.ActiveCount, "and the same soil is awake");
-            Assert.AreEqual(all, Mass(twin));
+            Assert.AreEqual(all, Accounted(twin, spilledAtSave));
             // A second later both have gone on: the restored one did not stop, and did not start anew.
             var movedBefore = twin.MovedCells;
             for (var t = 0f; t < 1f; t += 1f / 30f)
@@ -194,8 +201,8 @@ namespace Loam.Tests
             Assert.IsTrue(twin.Moving || twin.MovedCells > movedBefore, "the restored ground went on moving");
             Settle(ground);
             Settle(twin);
-            Assert.AreEqual(all, Mass(ground), "the ground that went on without a save");
-            Assert.AreEqual(all, Mass(twin), "the ground that was saved and restored: all of it is there, to the unit");
+            Assert.AreEqual(all, Accounted(ground), "the ground that went on without a save");
+            Assert.AreEqual(all, Accounted(twin, spilledAtSave), "the ground that was saved and restored: all of it is there, to the unit");
         }
 
         [Test]
@@ -391,7 +398,8 @@ namespace Loam.Tests
             for (var t = 0f; t < savedAt; t += 1f / 30f) ground.Step(1f / 30f);
             Flush(ground);
             Assert.AreEqual(0, ground.Grains.Count, "every grain was landed in the grid");
-            Assert.AreEqual(all, Mass(ground), "with all its ground");
+            Assert.AreEqual(all, Accounted(ground), "with all its ground");
+            var spilledAtSave = ground.Soil.SpilledUnits;
             // The grid alone is kept; a new soil over it, with every cell woken.
             var twin = Empty();
             Buffer.BlockCopy(ground.Grid.Density, 0, twin.Grid.Density, 0, ground.Grid.Length);
@@ -400,7 +408,7 @@ namespace Loam.Tests
             twin.Soil.ActivateRegion(Lo, Hi(twin.Grid));
             Settle(twin);
             Assert.Greater(twin.MovedCells, 0, "the ground had to settle again after the load");
-            Assert.AreEqual(all, Mass(twin), "and it is all there");
+            Assert.AreEqual(all, Accounted(twin, spilledAtSave), "and it is all there");
         }
 
         // ------------------------------------------------------------------ ground nothing has ever touched
@@ -459,7 +467,14 @@ namespace Loam.Tests
             ground.Soil.ActivateRegion(Lo, Hi(ground.Grid));
             Settle(ground);
             Assert.Greater(ground.MovedCells, 100, "the roof of the hollow came down");
-            Assert.Less(ground.Grid.Density[roof], VoxelGrid.Iso, "and the surface over it sank");
+            // …into the hollow: the ground over it has filled much of it.
+            long fill = 0;
+            var g = ground.Grid;
+            for (var y = 5; y <= 9; y++)
+            for (var z = 12; z <= 19; z++)
+            for (var x = 12; x <= 19; x++)
+                fill += g.Density[g.Index(x, y, z)];
+            Assert.Greater(fill, 5L * 8 * 8 * 255 / 3, "the hollow is filled with what came down into it");
         }
 
         // ------------------------------------------------------------------ the protected disc

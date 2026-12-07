@@ -1,6 +1,6 @@
 {
   "name": "dev.loam.ground",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "displayName": "Loam — diggable ground",
   "description": "Diggable voxel ground for Unity: a density grid meshed smooth (surface nets, relaxed), dug, scooped and blasted, with soil that slides to its angle of repose, loose ground that flies — as grains and as lumps that break up where they land — and settles, pieces that break off and fall, and the whole of it saved and restored.",
   "unity": "6000.0",

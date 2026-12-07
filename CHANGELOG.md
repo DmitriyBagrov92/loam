@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1
+
+Clods go into the ground smoothly. In the last stage of going into the ground after a blast, clods twitched, hopped and
+blinked; now they lie, go flat and sink in without a jerk.
+
+- **One going-into-the-ground per clod.** When the ground a clod lay on moved from under it (the heap's own fresh ground
+  settling), it was drawn whole again where it had been and began going flat anew: it swelled back and hopped. It now
+  falls from where it was drawn, as flat as it had gone, and goes on from there.
+- **Drawn on smoothly followed ground.** A host that tells clods where its drawn ground is (`To`, `Normal` — a game,
+  against a mesh that is rebuilt and eased) handed them a new triangle, tilted by tens of degrees, frame after frame,
+  and the clods drawn straight on it shook. Each settling grain now has its own point and normal it is drawn on
+  (`DrawnTo`, `DrawnNormal`), which follow the host's at a bounded speed.
+- **No sudden lifts.** Overlap that was there already — ground that grew under a clod, grains that lay into each other
+  while they slept — is undone gently, not in one substep (a clod woke and hopped up by its own radius).
+- `SoilSimulation.SpilledUnits`: ground that slid out over the field's edge (a rule of the field), to count it.
+- Saved grains from 0.2.0 are not taken by 0.2.1 (the grain has new fields): `Restore` refuses them, and a host falls
+  back as for any state it cannot take.
+
+Tests: `SettlingSmoothTests` (11): every clod followed by name while the ground settles — after blasts of three sizes,
+on flat ground and a slope, with lumps and without, poured loads, and a host whose drawn ground swings by up to 40°
+every frame. Red before (up to tens of thousands of hops of up to 30 cm, clods swelling back from flat), green now.
+189 tests.
+
 ## 0.2.0
 
 Ground that holds together — in flight and at rest.

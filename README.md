@@ -20,6 +20,9 @@ in motion by Burst jobs.
   grains: in two at the speed that just breaks them, into single grains at twice that. Clay holds better than dry soil,
   broken rock does not lump at all. A lump is one grain of the solver until it breaks, so it costs less than the
   grains it is made of. Off unless asked for.
+- **Clods that go in smoothly.** A clod lies, goes flat and sinks into the ground in one motion, however the ground under
+  it moves meanwhile; it is drawn on a point and a normal that follow the ground (the host's drawn ground, or the
+  density) smoothly.
 - **Rest that stays rest.** Ground that has come to rest is where the rules leave it: waking it again moves nothing.
   And the whole ground — grid, soil, every grain in flight — is saved and put back as bytes (`LiveGround.Capture` /
   `Restore`): what lay still lies still, what was moving goes on from the very moment.
@@ -194,7 +197,7 @@ The soil's tick takes 23–40 % less time for the same work, although a change n
 
 ## Tests
 
-`Tests/Editor`: 178 tests — blasts and their hardness limits, the scoop's shape, smooth cuts, the meshing of soil, the
+`Tests/Editor`: 189 tests — blasts and their hardness limits, the scoop's shape, smooth cuts, the meshing of soil, the
 projection onto the surface, borders between chunks, easing, fresh cuts, turf cover, and the soil: heaps settle at
 their angle of repose, undercut ground slumps, rock does not, pieces cut off are found.
 
@@ -203,7 +206,9 @@ lump is one piece all the way through the air; a hard landing breaks it into pie
 inside it, the harder the blow the smaller; a small lump landing softly stays whole, a big one breaks into pieces that
 lie among the grains; the share and size follow the settings; no ground is lost or made; nothing goes through the
 ground or a wall; the pool full or nearly full; water, a body walking in, ground dug from under; a step of no time;
-saved in flight and restored bit for bit. Saving (`SaveRestoreTests`):
+saved in flight and restored bit for bit. Settling (`SettlingSmoothTests`): every clod is followed by name while the
+ground settles after blasts and poured loads — no clod that lies hops, is jerked aside, swells back from flat or turns at
+once, also when the host's drawn ground swings under it every frame. Saving (`SaveRestoreTests`):
 saved at rest and restored — not a cell moves in a minute, on four terrains; saved while it moves — it goes on and all
 the ground is there to the unit; a waiting crack keeps its wait; more cells awake than a tick judges; bytes that are
 not a state are refused and change nothing; the same state is the same bytes.

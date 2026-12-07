@@ -42,6 +42,18 @@ namespace Loam
         public byte Pieces;
         /// <summary>The speed of the blow that is breaking it (m/s), until it is broken up at the end of the step.</summary>
         public float Blow;
+        /// <summary>
+        /// A settling grain: the seconds of going flat it had done before it last lost the ground it lay on. It stays as
+        /// flat as it had gone while it falls, and goes on from there where it lands.
+        /// </summary>
+        public float Flat;
+        /// <summary>
+        /// A grain going into the ground: the point of the ground it is drawn on and the normal it is drawn along. They
+        /// follow <see cref="To"/> and <see cref="Normal"/> — what the host says of the ground as it draws it, or the
+        /// density — smoothly: a mesh being rebuilt and eased under a clod hands it a new triangle, tilted by tens of
+        /// degrees, from frame to frame, and the clod drawn straight on it shook.
+        /// </summary>
+        public float3 DrawnTo, DrawnNormal;
     }
 
     /// <summary>
@@ -182,6 +194,47 @@ namespace Loam
         public const byte FlagLanded = 32;
         /// <summary>A lump that took a blow hard enough to break it: broken up at the end of this step.</summary>
         public const byte FlagBreak = 64;
+        /// <summary>
+        /// How fast an overlap that was there already is undone (m/s, each time it is looked at): ground that has grown
+        /// under a grain lifts it, grains that lay into each other part — at this speed, not at once. (At once, a clod
+        /// that had lain while the heap round it went into the ground hopped up by its own radius, and knocked its
+        /// neighbours up with it.)
+        /// </summary>
+        private const float RiseSpeed = 0.15f;
+        /// <summary>How fast a grain lying on the ground turns to the ground's slope under it (rad/s).</summary>
+        private const float NormalTurn = 1.5f;
+        /// <summary>
+        /// How fast the point of the ground a grain is drawn on follows the ground (m/s): up and aside slowly (a clod does
+        /// not hop or slide), down fast enough that it never hangs over ground that has sunk.
+        /// </summary>
+        private const float DrawnRise = 0.4f, DrawnAside = 0.4f, DrawnSink = 1.1f;
+
+        /// <summary>The point a grain is drawn on, one substep nearer the ground's: aside and up slowly, down fast.</summary>
+        private static float3 FollowGround(float3 drawn, float3 target, float dt)
+        {
+            var flat = MoveToward(new float3(drawn.x, 0f, drawn.z), new float3(target.x, 0f, target.z), DrawnAside * dt);
+            var dy = target.y - drawn.y;
+            var y = drawn.y + math.clamp(dy, -DrawnSink * dt, DrawnRise * dt);
+            return new float3(flat.x, y, flat.z);
+        }
+
+        private static float3 MoveToward(float3 from, float3 to, float most)
+        {
+            var d = to - from;
+            var len = math.length(d);
+            return len <= most ? to : from + d * (most / len);
+        }
+
+        /// <summary>Turns a unit vector toward another by at most <paramref name="most"/> radians.</summary>
+        private static float3 TurnToward(float3 from, float3 to, float most)
+        {
+            var cos = math.clamp(math.dot(from, to), -1f, 1f);
+            var angle = math.acos(cos);
+            if (angle <= most || angle < 1e-5f) return to;
+            var axis = math.cross(from, to);
+            if (math.lengthsq(axis) < 1e-10f) axis = math.cross(from, math.abs(from.y) < 0.9f ? new float3(0, 1, 0) : new float3(1, 0, 0));
+            return math.normalize(math.rotate(quaternion.AxisAngle(math.normalize(axis), most), from));
+        }
 
         /// <summary>Grain looks: a piece of the intact ground (its layer's own photo, like the cut it came from) and, on top
         /// of that, a sod top (a clod cut out of the lawn: grass on its upper face).</summary>
@@ -576,7 +629,7 @@ namespace Loam
 
         // ------------------------------------------------------------------ saving
 
-        private const uint StateMagic = 0x4C475232; // "LGR2"
+        private const uint StateMagic = 0x4C475234; // "LGR4"
         private const int StateHeader = 16;
 
         /// <summary>
@@ -631,7 +684,8 @@ namespace Loam
                            && math.all(math.isfinite(g.Rotation.value)) && math.all(math.isfinite(g.Spin))
                            && math.all(math.isfinite(g.From)) && math.all(math.isfinite(g.To)) && math.all(math.isfinite(g.Normal))
                            && math.isfinite(g.Age) && math.isfinite(g.Life) && math.isfinite(g.Rest) && math.isfinite(g.Slept)
-                           && math.isfinite(g.AbsorbAt) && math.isfinite(g.Bounce) && math.isfinite(g.Blow);
+                           && math.isfinite(g.AbsorbAt) && math.isfinite(g.Bounce) && math.isfinite(g.Blow) && math.isfinite(g.Flat)
+                           && math.all(math.isfinite(g.DrawnTo)) && math.all(math.isfinite(g.DrawnNormal));
                 if (fine) continue;
                 grains.Dispose();
                 return false;
@@ -724,6 +778,7 @@ namespace Loam
                     // then it falls (it may have been resting on grains that are gone, or in flight).
                     p.Kind = Settle;
                     p.Pieces = 0;
+                    p.Flat = 0f;
                     p.Slept = p.Units; // what it had to give (Units counts down)
                     p.Age = 0f;
                     p.Life = FallSeconds;
@@ -835,7 +890,7 @@ namespace Loam
             if (p.Dead != 0) return false;
             if ((p.Kind != Settle && p.Kind != Spray) || (p.Flags & FlagLanded) == 0) return false;
             if (Field().InLiquid(p.Position)) return false; // under water a clod falls apart where it is: not "in the air"
-            return SinceLanded(p) > DropSeconds; // past coming down: it is being flattened into the ground
+            return GoneFlat(p) > DropSeconds; // past coming down: it is being flattened into the ground
         }
 
         /// <summary>
@@ -900,7 +955,96 @@ namespace Loam
         public static float DrawnReach(GrainInstance inst) => inst.Scale * MeshRadius * GrainInstance.Thickness(inst.Melted);
 
         /// <summary>Seconds since a settling grain or a crumb came to lie on the ground.</summary>
-        private static float SinceLanded(SoilParticle p) => p.Kind == Settle ? p.Age : SettleSeconds - (p.Life - p.Age);
+        private static float SinceLanded(in SoilParticle p) => p.Kind == Settle ? p.Age : SettleSeconds - (p.Life - p.Age);
+
+        /// <summary>Seconds of going flat a grain on the ground has done in all (through every time it lay).</summary>
+        private static float GoneFlat(in SoilParticle p)
+        {
+            var landed = (p.Flags & FlagLanded) != 0;
+            if (p.Kind == Settle) return p.Flat + (landed ? p.Age : 0f);
+            return landed ? SinceLanded(p) : 0f;
+        }
+
+        /// <summary>
+        /// Where a grain going into the ground is drawn, from its place: the drawn point less the place, as it would be
+        /// with no point found on the drawn ground (<see cref="SoilParticle.To"/>). It sits down by its size, then comes
+        /// down onto the ground and is bedded into it as it goes flat.
+        /// </summary>
+        private static float3 GoingOffset(in SoilParticle p, float scale, float shift, float flat)
+        {
+            var melted = Melted(flat);
+            var n = math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0));
+            var bed = scale * MeshRadius * GrainInstance.Thickness(melted) * 0.55f - 0.004f * melted;
+            var down = math.saturate(flat / DropSeconds);
+            var settle = n * (bed - p.Radius);
+            settle.y = math.min(settle.y, -shift); // (it comes down onto the ground: never up, on however steep a slope)
+            return -(1f - down * down) * new float3(0, shift, 0) + down * down * settle;
+        }
+
+        /// <summary>
+        /// Where a grain is drawn, how big, how wet and how flat. <paramref name="shift"/>: how far below its place a
+        /// grain of its size is drawn (small ones sit down onto what carries them).
+        /// </summary>
+        private static void Draw(in SoilParticle p, out float3 position, out float scale, out uint wet, out uint melt, out float shift)
+        {
+            scale = p.Radius * 2.3f; // unit clod mesh (radius ≈ 0.45) → visual size ≈ collision size
+            var landed = (p.Flags & FlagLanded) != 0 && (p.Kind == Settle || p.Kind == Spray);
+            var seed = (uint)p.Seed; // not the index: grains get compacted, the look must stay with the grain
+            position = p.Position;
+            shift = 0f;
+            // Broken ground is never one size: each grain keeps its own size factor (drawn only — the physics
+            // stays on the collision radius). Flying crumbs range widely, mostly small with a few big chunks;
+            // resting ground grains vary less (they lie packed) and small ones sit down onto what carries them.
+            var x = (math.hash(new uint2(seed, 911u)) & 1023u) / 1023f;
+            wet = p.Wet;
+            if (p.Kind == Mass || p.Kind == Settle)
+            {
+                var f = 0.7f + 0.7f * (x * math.sqrt(x)); // x^1.5
+                scale *= f;
+                shift = math.max(0f, 1f - f) * p.Radius * 0.9f;
+                position.y -= shift;
+            }
+            else if ((p.Look & LookFragment) == 0)
+            {
+                scale *= 0.4f + 1.5f * x * x;
+            }
+
+            melt = 0u;
+            var going = landed || (p.Kind == Settle && p.Flat > 0f);
+            if (going)
+            {
+                // Going into the ground. It keeps its size: first it comes down onto the ground as it is drawn
+                // (To, found by the grain system against the mesh; without it, where the density says the
+                // ground is), then it flattens along the ground's normal until it lies in it like a pat, dries,
+                // and the shader takes its picture over to the ground's. (It used to shrink where it lay.) How far it
+                // has gone is counted through every time it lay: the ground may move from under it and it falls and
+                // lies again, and it is drawn on from where it was — not whole again, not up again.
+                var flat = GoneFlat(p);
+                var melted = Melted(flat);
+                var reach = scale * MeshRadius;
+                var down = math.saturate(flat / DropSeconds);
+                var start = p.Position - new float3(0, shift, 0);
+                float3 n, rest;
+                if (p.Kind == Settle)
+                {
+                    // On the ground it is drawn on, along the normal it is drawn along: both follow the ground smoothly.
+                    n = math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0));
+                    rest = p.DrawnTo + n * (reach * GrainInstance.Thickness(melted) * 0.55f - 0.004f * melted);
+                }
+                else
+                {
+                    // A crumb: straight on what it is told, or on the density.
+                    n = math.normalizesafe(p.Normal, new float3(0, 1, 0));
+                    var surface = (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - n * p.Radius;
+                    rest = surface + n * (reach * GrainInstance.Thickness(melted) * 0.55f - 0.004f * melted);
+                }
+
+                rest.y = math.min(rest.y, start.y); // (it comes down onto the ground: never up, on however steep a slope)
+                position = math.lerp(start, rest, down * down); // falls the last centimetres, speeding up
+                wet = (uint)(p.Wet * (1f - melted));
+                melt = GrainInstance.PackMelt(melted, n);
+            }
+        }
 
         /// <summary>Measures the grains that are on their way out, as drawn by the last <see cref="Step"/>.</summary>
         public LeavingStats Leaving()
@@ -1169,14 +1313,21 @@ namespace Loam
         }
 
         /// <summary>Pushes a grain out of the ground along <paramref name="n"/> with Coulomb friction on its substep motion.</summary>
-        private static void Project(ref SoilParticle p, float pen, float3 n, float2 mu)
+        private static void Project(ref SoilParticle p, float pen, float3 n, float2 mu, float dt)
         {
             // Only the part of the overlap the grain moved into this substep becomes (inelastic) velocity; overlap from the
-            // ground growing under it (absorbed grains raise the surface) or from being born inside is resolved silently.
+            // ground growing under it (absorbed grains raise the surface) or from being born inside is resolved silently —
+            // and gently (RiseSpeed).
             var movedIn = math.max(0f, -math.dot(p.Position - p.Previous, n));
-            p.Position += n * pen;
             var extra = pen - movedIn;
-            if (extra > 0f) p.Previous += n * extra;
+            if (extra > 0f)
+            {
+                var rise = math.min(extra, RiseSpeed * dt);
+                pen = movedIn + rise;
+                p.Previous += n * rise;
+            }
+
+            p.Position += n * pen;
             p.Flags |= FlagContact;
             var disp = p.Position - p.Previous;
             var tangent = disp - math.dot(disp, n) * n;
@@ -1320,7 +1471,7 @@ namespace Loam
                 {
                     if ((p.Flags & FlagLanded) != 0)
                     {
-                        if (p.Age >= p.Life)
+                        if (p.Flat + p.Age >= SettleSeconds)
                         {
                             Give(ref p, 1f);
                             p.Dead = 1; // gone into the ground
@@ -1331,15 +1482,30 @@ namespace Loam
                         if (Field.Touches(p.Position, p.Radius + 0.1f, out var under))
                         {
                             // Its ground goes into the grid as it goes flat: all of it by the time it is three quarters gone.
-                            if (Last) Give(ref p, GiveOver > 0f ? p.Age / (p.Life * GiveOver) : 1f);
-                            if ((p.Flags & FlagHasTo) == 0) p.Normal = under;
+                            if (Last) Give(ref p, GiveOver > 0f ? (p.Flat + p.Age) / (SettleSeconds * GiveOver) : 1f);
+                            // (The ground's normal under it is followed slowly: read anew every substep from ground that is
+                            // changing — its own ground going into it — it swung about, and the pat with it.)
+                            if ((p.Flags & FlagHasTo) == 0)
+                                p.Normal = TurnToward(math.normalizesafe(p.Normal, new float3(0, 1, 0)), under, NormalTurn * Dt);
+                            // What it is drawn on follows the ground — the host's, or the density's — smoothly.
+                            var normal = math.normalizesafe(p.Normal, new float3(0, 1, 0));
+                            var target = (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - normal * p.Radius;
+                            p.DrawnTo = FollowGround(p.DrawnTo, target, Dt);
+                            p.DrawnNormal = TurnToward(math.normalizesafe(p.DrawnNormal, normal), normal, NormalTurn * Dt);
                             Particles[i] = p;
                             return;
                         }
 
-                        // The ground it lay on has gone from under it (a bank slid, a crater wall came down): it is a clod
-                        // again, falls, and goes into the ground where it lands — never in the air where the ground was.
+                        // The ground it lay on has gone from under it (a bank slid, the heap's own fresh ground settled):
+                        // it falls and goes into the ground where it lands — never in the air where the ground was. It
+                        // falls from where it was drawn and as flat as it had gone, and goes on going flat from there: it
+                        // is one going-into-the-ground, however often the ground moves under it. (It was drawn whole again
+                        // where it had been, and began anew: the clods of a settling heap hopped and blinked.)
+                        Draw(in p, out var drawn, out var drawnScale, out _, out _, out var shift);
+                        p.Flat += p.Age;
                         p.Flags &= unchecked((byte)~(FlagLanded | FlagHasTo));
+                        p.Position = drawn - GoingOffset(p, drawnScale, shift, p.Flat); // (drawn from here, it is where it was)
+                        p.DrawnTo = p.Position - math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0)) * p.Radius;
                         p.Age = 0f;
                         p.Life = FallSeconds;
                         p.Velocity = float3.zero;
@@ -1378,7 +1544,15 @@ namespace Loam
                     if (landed)
                     {
                         p.Flags |= FlagLanded;
-                        p.Normal = ground;
+                        // A grain that was going flat already keeps the normal it was being drawn along (it turns to the
+                        // new ground slowly, as it lies); a fresh one takes the ground's.
+                        if (p.Flat <= 0f)
+                        {
+                            p.Normal = ground;
+                            p.DrawnNormal = ground;
+                        }
+
+                        p.DrawnTo = p.Position - math.normalizesafe(p.DrawnNormal, ground) * p.Radius;
                         p.Age = 0f;
                         p.Life = SettleSeconds;
                         p.Velocity = float3.zero;
@@ -1394,6 +1568,8 @@ namespace Loam
                         if (math.lengthsq(turn) > 1e-10f) p.Rotation = math.normalize(math.mul(p.Rotation, quaternion.Euler(turn)));
                     }
 
+                    // Falling as a pat (it was going flat when the ground went from under it): drawn where it falls.
+                    if (!landed && p.Flat > 0f) p.DrawnTo = p.Position - math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0)) * p.Radius;
                     Particles[i] = p;
                     return;
                 }
@@ -1477,7 +1653,7 @@ namespace Loam
                     p.Position += stepMove;
                     var pen = Field.Penetration(p.Position, p.Radius, out var n);
                     if (pen <= 0f) continue;
-                    Project(ref p, pen, n, Friction[math.min(p.Material, Friction.Length - 1)]);
+                    Project(ref p, pen, n, Friction[math.min(p.Material, Friction.Length - 1)], Dt);
                     var vn = math.dot(p.Velocity, n);
                     if (vn < 0f)
                     {
@@ -1668,16 +1844,19 @@ namespace Loam
                         var pen = rr - dist;
                         var qAsleep = (q.Info & 1u) != 0;
                         var share = qAsleep ? 1f : 0.5f;
-                        corr += normal * (pen * share);
 
                         // Friction: cancel relative tangential motion up to µs·pen (stick), else slide with µk·pen.
                         var rel = dispI - q.Move;
                         // Overlap that was already there before this substep (spawned overlapping, pile settling) is fixed
                         // without turning into velocity; overlap from moving into each other is a proper inelastic contact.
                         var movedIn = math.max(0f, -math.dot(rel, normal));
+                        // Overlap that was there already is undone gently (RiseSpeed), not thrown apart at once.
+                        var old = math.min(math.max(0f, pen - movedIn), RiseSpeed * Dt);
+                        pen = math.min(pen, movedIn + old);
                         // A lump that comes down hard on grains lying still breaks as it does on the ground.
                         if (movedIn > breakMove && (q.Info & 2u) != 0) hit = math.max(hit, movedIn / Dt);
-                        stab += normal * (math.max(0f, pen - movedIn) * share);
+                        corr += normal * (pen * share);
+                        stab += normal * (old * share);
                         var tangent = rel - math.dot(rel, normal) * normal;
                         var tl = math.length(tangent);
                         if (tl > 1e-7f)
@@ -1818,7 +1997,7 @@ namespace Loam
 
                 // Final projection out of the ground with Coulomb friction on this substep's displacement.
                 var pen = Field.Penetration(p.Position, p.Radius, out var n);
-                if (pen > 0f) Project(ref p, pen, n, Friction[math.min(p.Material, Friction.Length - 1)]);
+                if (pen > 0f) Project(ref p, pen, n, Friction[math.min(p.Material, Friction.Length - 1)], Dt);
 
                 p.Velocity = (p.Position - p.Previous) / Dt;
                 if (p.Bounce > 0f)
@@ -1990,47 +2169,9 @@ namespace Loam
             {
                 {
                     ref readonly var p = ref ((SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles))[i];
-                    var scale = p.Radius * 2.3f; // unit clod mesh (radius ≈ 0.45) → visual size ≈ collision size
-                    var landed = (p.Flags & FlagLanded) != 0 && (p.Kind == Settle || p.Kind == Spray);
-                    var q = p.Rotation.value;
-                    var h = math.f32tof16(q);
-                    var seed = (uint)p.Seed; // not the index: grains get compacted, the look must stay with the grain
-                    var position = p.Position;
-                    // Broken ground is never one size: each grain keeps its own size factor (drawn only — the physics
-                    // stays on the collision radius). Flying crumbs range widely, mostly small with a few big chunks;
-                    // resting ground grains vary less (they lie packed) and small ones sit down onto what carries them.
-                    var x = (math.hash(new uint2(seed, 911u)) & 1023u) / 1023f;
-                    var wet = (uint)p.Wet;
-                    if (p.Kind == Mass || p.Kind == Settle)
-                    {
-                        var f = 0.7f + 0.7f * (x * math.sqrt(x)); // x^1.5
-                        scale *= f;
-                        position.y -= math.max(0f, 1f - f) * p.Radius * 0.9f;
-                    }
-                    else if ((p.Look & LookFragment) == 0)
-                    {
-                        scale *= 0.4f + 1.5f * x * x;
-                    }
-
-                    var melt = 0u;
-                    if (landed)
-                    {
-                        // Going into the ground. It keeps its size: first it comes down onto the ground as it is drawn
-                        // (To, found by the grain system against the mesh; without it, where the density says the
-                        // ground is), then it flattens along the ground's normal until it lies in it like a pat, dries,
-                        // and the shader takes its picture over to the ground's. (It used to shrink where it lay.)
-                        var since = SinceLanded(p);
-                        var melted = Melted(since);
-                        var n = math.normalizesafe(p.Normal, new float3(0, 1, 0));
-                        var reach = scale * MeshRadius;
-                        var surface = (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - n * p.Radius;
-                        // Its centre ends a little under the surface, so the pat is bedded in, not laid on top.
-                        var rest = surface + n * (reach * GrainInstance.Thickness(melted) * 0.55f - 0.004f * melted);
-                        var down = math.saturate(since / DropSeconds);
-                        position = math.lerp(position, rest, down * down); // falls the last centimetres, speeding up
-                        wet = (uint)(p.Wet * (1f - melted));
-                        melt = GrainInstance.PackMelt(melted, n);
-                    }
+                    Draw(in p, out var position, out var scale, out var wet, out var melt, out _);
+                    var h = math.f32tof16(p.Rotation.value);
+                    var seed = (uint)p.Seed;
 
                     Instances[i] = new GrainInstance
                     {

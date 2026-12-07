@@ -117,6 +117,7 @@ namespace Loam
         private NativeList<SoilEvent> _events;
         private NativeList<SoilEmit> _emits;
         private NativeArray<int> _budget;
+        private NativeArray<long> _spilled;
         private NativeArray<byte> _granular;
         private NativeArray<float> _reposeTan;
         private NativeArray<byte> _cohesion;
@@ -132,6 +133,7 @@ namespace Loam
             _events = new NativeList<SoilEvent>(256, Allocator.Persistent);
             _emits = new NativeList<SoilEmit>(256, Allocator.Persistent);
             _budget = new NativeArray<int>(1, Allocator.Persistent);
+            _spilled = new NativeArray<long>(1, Allocator.Persistent);
             var n = palette.Hardness.Length;
             _granular = new NativeArray<byte>(n, Allocator.Persistent);
             _reposeTan = new NativeArray<float>(n, Allocator.Persistent);
@@ -149,6 +151,12 @@ namespace Loam
         public float ProtectRadius { get; set; }
 
         public int ActiveCount => _active.Count;
+
+        /// <summary>
+        /// Density units that have slid out of the field over its edge since this simulation was made (the edge strip is
+        /// never simulated: ground sliding into it leaves the field). What a host counts to see that no ground is lost.
+        /// </summary>
+        public long SpilledUnits => _spilled[0];
         public NativeList<int> Changed => _changed;
         public NativeList<SoilEvent> Events => _events;
         /// <summary>Ground that left the grid as grains this tick (hybrid mode).</summary>
@@ -335,6 +343,7 @@ namespace Loam
                 Events = _events,
                 Emits = _emits,
                 Budget = _budget,
+                Spilled = _spilled,
                 MinEmit = math.max(1, MinEmitUnits),
                 Hybrid = ParticleBudget > 0,
                 SizeX = _g.SizeX, SizeY = _g.SizeY, SizeZ = _g.SizeZ,
@@ -350,6 +359,7 @@ namespace Loam
             if (_active.IsCreated) _active.Dispose();
             if (_pending.IsCreated) _pending.Dispose();
             if (_work.IsCreated) _work.Dispose();
+            if (_spilled.IsCreated) _spilled.Dispose();
             if (_changed.IsCreated) _changed.Dispose();
             if (_events.IsCreated) _events.Dispose();
             if (_emits.IsCreated) _emits.Dispose();
@@ -371,6 +381,7 @@ namespace Loam
             public NativeList<SoilEvent> Events;
             public NativeList<SoilEmit> Emits;
             public NativeArray<int> Budget;
+            public NativeArray<long> Spilled;
             public int MinEmit;
             /// <summary>Grains carry the visible falls and slides (the game); what stays cellular then only creeps.</summary>
             public bool Hybrid;
@@ -567,6 +578,7 @@ namespace Loam
 
                     if (spill)
                     {
+                        Spilled[0] += move;
                         Density[i] = (byte)(d - move);
                         Loose[i] = (byte)(Density[i] == 0 ? 0 : 1);
                         Changed.Add(i);
