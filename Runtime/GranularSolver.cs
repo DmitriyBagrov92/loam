@@ -90,7 +90,7 @@ namespace Loam
         public float3 Position;
         public float Scale;
         public uint2 Rotation;  // quaternion as 4 halves
-        public uint Packed;     // layer 6 + look 2 | wet 8 | seed 8 | mesh variant 8
+        public uint Packed;     // layer 6 + look 2 | wet 8 | seed 8 | mesh variant 7 + coated 1 (GranularSolver.FlagCoated)
         /// <summary>
         /// A grain going into the ground: how far gone (bits 0–7, 255 = flat and one with the ground) and the ground's
         /// normal there (octahedral, 12 + 12 bits). The shader flattens the grain along that normal and takes its picture
@@ -134,6 +134,8 @@ namespace Loam
         public int Cell;
         public byte Material;
         public int Units;
+        /// <summary>The grain was coated (<see cref="GranularSolver.Coat"/>): the ground it gives back is coated too.</summary>
+        public bool Coated;
     }
 
     /// <summary>A grain hit the ground hard (dust, sound).</summary>
@@ -194,6 +196,12 @@ namespace Loam
         public const byte FlagLanded = 32;
         /// <summary>A lump that took a blow hard enough to break it: broken up at the end of this step.</summary>
         public const byte FlagBreak = 64;
+        /// <summary>
+        /// Coated (glue, paint — what the host sprays on it: <see cref="Coat"/>). It keeps it when it breaks, while it goes
+        /// into the ground and in a saved state; the ground it gives back is marked coated
+        /// (<see cref="ParticleDeposit.Coated"/>), and it is drawn with the top bit of its instance's variant byte set.
+        /// </summary>
+        public const byte FlagCoated = 128;
         /// <summary>
         /// How fast an overlap that was there already is undone (m/s, each time it is looked at): ground that has grown
         /// under a grain lifts it, grains that lay into each other part — at this speed, not at once. (At once, a clod
@@ -591,7 +599,7 @@ namespace Loam
             {
                 var p = _particles[i];
                 if ((p.Kind == Mass || p.Kind == Settle) && p.Units > 0)
-                    _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units });
+                    _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units, Coated = (p.Flags & FlagCoated) != 0 });
             }
 
             Count = 0;
@@ -607,12 +615,33 @@ namespace Loam
             {
                 var p = _particles[i];
                 if ((p.Kind != Mass && p.Kind != Settle) || p.Dead != 0 || math.distancesq(p.Position, center) > r2) continue;
-                if (p.Units > 0) _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units });
+                if (p.Units > 0) _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units, Coated = (p.Flags & FlagCoated) != 0 });
                 p.Dead = 2;
                 _particles[i] = p;
             }
 
             Compact();
+        }
+
+        /// <summary>
+        /// Coats the grains and lumps touching a sphere (<see cref="FlagCoated"/>): glue or paint sprayed on them. Returns
+        /// how many were newly coated.
+        /// </summary>
+        public int Coat(Vector3 center, float radius)
+        {
+            var n = 0;
+            for (var i = 0; i < Count; i++)
+            {
+                var p = _particles[i];
+                if (p.Dead != 0 || (p.Flags & FlagCoated) != 0) continue;
+                var reach = radius + p.Radius;
+                if (math.distancesq(p.Position, center) > reach * reach) continue;
+                p.Flags |= FlagCoated;
+                _particles[i] = p;
+                n++;
+            }
+
+            return n;
         }
 
         /// <summary>The cell a grain falls into: straight down to the first ground below it.</summary>
@@ -784,12 +813,12 @@ namespace Loam
                     p.Life = FallSeconds;
                     p.Velocity = float3.zero;
                     p.Rest = 0f;
-                    p.Flags = 0;
+                    p.Flags &= FlagCoated;
                 }
                 else
                 {
                     // The pool is nearly full: new ground in flight matters more than the farewell.
-                    _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units });
+                    _deposits.Add(new ParticleDeposit { Cell = DropCell(p.Position), Material = p.Material, Units = p.Units, Coated = (p.Flags & FlagCoated) != 0 });
                     p.Dead = 2;
                 }
 
@@ -1458,7 +1487,7 @@ namespace Loam
                 var due = share >= 1f ? all : (int)(all * math.saturate(share));
                 var give = math.min((int)p.Units, due - (all - p.Units));
                 if (give <= 0) return;
-                Trickle.Enqueue(new ParticleDeposit { Cell = Field.DropCell(p.Position), Material = p.Material, Units = give });
+                Trickle.Enqueue(new ParticleDeposit { Cell = Field.DropCell(p.Position), Material = p.Material, Units = give, Coated = (p.Flags & FlagCoated) != 0 });
                 p.Units = (ushort)(p.Units - give);
             }
 
@@ -2130,7 +2159,7 @@ namespace Loam
                         child.Units = (ushort)units;
                         child.Pieces = (byte)(share >= 2 ? share : 0);
                         child.Radius = RadiusFor(units) * r.NextFloat(0.92f, 1f);
-                        child.Flags = child.Pieces >= 2 && child.Radius > MaxRadius ? FlagNoContacts : (byte)0;
+                        child.Flags = (byte)((child.Pieces >= 2 && child.Radius > MaxRadius ? FlagNoContacts : 0) | (parent.Flags & FlagCoated));
                         // Where: round the middle of the room the lump took (evenly spread directions, turned as the lump
                         // was), on the side away from what it hit.
                         var t = (k + 0.5f) / parts;
@@ -2178,7 +2207,9 @@ namespace Loam
                         Position = position,
                         Scale = scale,
                         Rotation = new uint2(h.x | (h.y << 16), h.z | (h.w << 16)),
-                        Packed = math.min(p.Material, 7u) | ((uint)(p.Look & 3) << 6) | (wet << 8) | (seed << 16) | ((uint)p.Variant << 24),
+                        // Variant: shape class in the low 7 bits, coated in the top one.
+                        Packed = math.min(p.Material, 7u) | ((uint)(p.Look & 3) << 6) | (wet << 8) | (seed << 16)
+                                 | ((uint)((p.Variant & 127) | ((p.Flags & FlagCoated) != 0 ? 128 : 0)) << 24),
                         Melt = melt,
                     };
                 }

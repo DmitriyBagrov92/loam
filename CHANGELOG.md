@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+Coated grains: glue or paint sprayed on loose ground in motion stays on it.
+
+- `GranularSolver.Coat(center, radius)` coats the grains and lumps touching a sphere (`FlagCoated`). A coated lump
+  breaks into coated pieces; a coated grain keeps its coat while it goes into the ground and in a saved state.
+- The ground a coated grain gives back says so (`ParticleDeposit.Coated`): a host can make it bound
+  (`GroundFlags.Stable`) where it lands.
+- Drawn: the top bit of the instance's variant byte (`GrainInstance.Packed`); the shape class keeps the low seven.
+  `GrainView.CoatColour` and `Loam/Grain` draw coated grains in it.
+- Tests: `CoatTests` (what a spray touches and nothing else, pieces of a coated lump, the ground given back — coated and
+  not, to the unit — the coat in a saved state, the drawn bit).
+
 ## 0.2.1
 
 Clods go into the ground smoothly. In the last stage of going into the ground after a blast, clods twitched, hopped and

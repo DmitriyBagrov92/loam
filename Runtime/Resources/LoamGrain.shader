@@ -18,13 +18,14 @@ Shader "Loam/Grain"
             float3 position;
             float scale;
             uint2 rotation; // quaternion as 4 halves
-            uint packed;    // material 6 | look 2 | wet 8 | seed 8 | variant 8
+            uint packed;    // material 6 | look 2 | wet 8 | seed 8 | variant 7 | coated 1
             uint melt;      // melted 8 | ground normal, octahedral 12 + 12
         };
 
         StructuredBuffer<GrainInstance> _Grains;
         StructuredBuffer<uint> _GrainClumps; // the clump each grain is stuck in (0 = none), when clumps are tinted
         half4 _LoamColours[8];
+        half4 _LoamCoatColour; // what a coated grain is coated with (GrainView.CoatColour); a = how much of the grain it hides
         half3 _LoamSky, _LoamEquator, _LoamGround;
         float _LoamTintClumps;
 
@@ -73,6 +74,8 @@ Shader "Loam/Grain"
             half3 c = _LoamColours[min(g.packed & 63u, 7u)].rgb * 1.06; // loose ground is a little paler than the bank it came from
             half wet = ((g.packed >> 8) & 255u) / 255.0;
             c *= lerp(1.0, 0.62, wet);
+            // Coated (GranularSolver.Coat): the coat's colour, the grain's own light and dark a little through it.
+            if ((g.packed >> 31) != 0u) c = lerp(c, _LoamCoatColour.rgb * (0.85 + 0.3 * frac(((g.packed >> 16) & 255u) * 0.618034)), _LoamCoatColour.a);
             if (_LoamTintClumps > 0.5)
             {
                 uint clump = _GrainClumps[instance];

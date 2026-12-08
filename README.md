@@ -61,6 +61,8 @@ motion by Burst jobs.
 | A pit cut into the hillside: its banks collapse and fill it. | Four moments 0.8 s apart: the clods land, flatten and go into the ground without a jump. |
 | ![Saved at rest, loaded two ways](Documentation~/images/rest.png) | ![Saved mid-blast, loaded two ways](Documentation~/images/flight.png) |
 | Saved at rest. Left: only the grid kept, every cell woken on load — untouched ground (a buried hollow's roof) collapses. Right: state restored — nothing moves. | Saved mid-blast. Left: grains dropped into the grid to save. Right: state restored — the clods fly on. |
+| ![Coated lumps in flight](Documentation~/images/coated.png) | |
+| The blast of the lumps above, the near half of them coated in flight (`GranularSolver.Coat`): every piece they break into stays coated, and the ground they give back is marked coated. | |
 
 All images are the package alone: the Lab sample, a sun and the package's plain shaders. The labels in the
 comparisons are drawn by the sample.
@@ -181,6 +183,12 @@ and the impact speed that breaks one (cohesive materials hold better). `EmitVolu
 grains; `AddLump` adds one directly. A lump splits in two at the breaking speed and into single grains at twice that;
 the pieces share its ground exactly. Lumps fall apart in water or when pushed by a body; rubble never lumps.
 
+### Coated grains
+
+`GranularSolver.Coat(center, radius)` marks the grains and lumps a spray touches (`FlagCoated`): glue, paint. The coat
+stays on every piece a lump breaks into and while a grain goes into the ground, and the ground it gives back is marked
+(`ParticleDeposit.Coated`) — a game can bind it where it lands. `GrainView` draws coated grains in `CoatColour`.
+
 ### Going into the ground
 
 A grain that comes to rest lands, flattens and is absorbed. If your game draws its own surface (smoothed or eased
@@ -223,7 +231,7 @@ directional light and a camera.
 | `SurfaceRelax`, `TerrainSurface`, `TerrainDetail`, `TerrainEase` | Surface smoothing, height queries, fine relief, eased rebuilds. |
 | `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `SetStable`. |
 | `SoilSimulation` | Slumping and sliding; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
-| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Capture`/`Restore`. |
+| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `Capture`/`Restore`. |
 | `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`. |
 | `IslandFinder` | Ground cut off from the rest after an edit. |
 | `FreshCuts`, `CrackPattern`, `SoftMask`, `TurfCover`, `TerrainProjection`, `GroundFlags` | Building blocks for a game's look. |

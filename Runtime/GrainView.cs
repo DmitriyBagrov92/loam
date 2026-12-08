@@ -19,6 +19,9 @@ namespace Loam
         [Tooltip("Show which grains are lumps (several grains' worth of ground in one piece): each in a colour of its own, single grains dimmed.")]
         public bool TintClumps;
 
+        /// <summary>What coated grains (<see cref="GranularSolver.Coat"/>) are coated with: colour, and in alpha how much of the grain it hides.</summary>
+        public Color CoatColour = new Color(0.62f, 0.62f, 0.6f, 0.9f);
+
         private static readonly int GrainsId = Shader.PropertyToID("_Grains"), ClumpsId = Shader.PropertyToID("_GrainClumps");
         private static readonly int TintId = Shader.PropertyToID("_LoamTintClumps");
         private static readonly int SkyId = Shader.PropertyToID("_LoamSky"), EquatorId = Shader.PropertyToID("_LoamEquator"), GroundId = Shader.PropertyToID("_LoamGround");
@@ -49,6 +52,7 @@ namespace Loam
             var colours = new Color[8];
             for (var i = 0; i < 8; i++) colours[i] = i < palette.Colors.Length ? (Color)palette.Colors[i] : Color.gray;
             Material.SetColorArray("_LoamColours", colours);
+            Material.SetColor("_LoamCoatColour", CoatColour);
         }
 
         public void Hide()
