@@ -60,9 +60,9 @@ namespace Loam.Tests
         }
 
         [Test]
-        public void BuriedInAColumn_ItComesOutBesideIt_WhereTheGroundIsLow([Values(6, 10, 20)] int columnTop)
+        public void BuriedInAColumn_ItComesOutBesideIt_WhereTheGroundIsLow([Values(10, 14, 20)] int columnTop)
         {
-            // A column standing over low ground, the grain inside it near its foot: its ground comes out at the foot,
+            // A column standing well over low ground, the grain inside it near its foot: its ground comes out at the foot,
             // next to it — not climbs to the column's top.
             Floor(4);
             Column(10, 10, columnTop);
@@ -72,11 +72,21 @@ namespace Loam.Tests
         }
 
         [Test]
+        public void UnderAThinCover_ItLiftsTheCoverOverIt([Values(5, 6, 8)] int coverTop)
+        {
+            // Low ground beside, but only a few cells (up to 2 m) over the grain: it lifts that (its own column), as a
+            // clod buried under a thin cover, or at the bottom of a settling heap, does.
+            Floor(4);
+            Column(10, 10, coverTop);
+            Assert.AreEqual(_g.Index(10, 5, 10), Drop(10, 5, 10), "its own cell: the deposit lifts the cover from there");
+        }
+
+        [Test]
         public void BuriedUnderAFlatField_ItComesOutAtTheSurfaceAboveIt()
         {
-            // Nothing lower close by: straight up is the shortest way out.
+            // Nothing lower close by: straight up (its own cell: the deposit climbs from there to the first room).
             Floor(8);
-            Assert.AreEqual(_g.Index(10, 9, 10), Drop(10, 5, 10));
+            Assert.AreEqual(_g.Index(10, 5, 10), Drop(10, 5, 10));
         }
 
         [Test]

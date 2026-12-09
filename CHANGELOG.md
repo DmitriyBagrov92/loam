@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2
+
+A buried grain's ground follows real ground more closely, and a settling heap comes to rest as before.
+
+- **Up under a thin cover, sideways only from under a tall one.** A cell across now costs `GranularSolver.SidewaysCost`
+  (4) cells of climb: under up to ~2 m of ground the grain lifts the cover over it (its own column); only from under
+  more — the case that built towers — is it squeezed out beside it. (0.3.1 counted a cell across as one of climb: ground
+  from the bottom of a settling heap went down beside it, lifting the grains lying there again and again, and the heap
+  kept stirring.)
+- **In its own column, the deposit gets the grain's own cell**, and fills the first cell there with room — a cell not
+  packed full is packed before the ground goes up. (0.3.1 handed it the first open cell above: the surface rose under a
+  settling heap with every grain.)
+- Speed, the same blast settling to rest (64×40×64 field, 3 m blast, measured in one session against 0.3.0): pool of
+  4 096 grains 714–734 → 465–481 ms; 16 384 grains 3 893–4 034 → 3 972–4 067 ms (the same).
+- Tests: `BuriedGrainTests` — under a thin cover it lifts it (three cover heights); the column cases now stand well over
+  the low ground (5–15 cells over the grain).
+
 ## 0.3.1
 
 No towers of ground. After a blast bigger than the grain pool, ground could stack up one or two columns to the top of the

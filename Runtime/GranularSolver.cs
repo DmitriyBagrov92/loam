@@ -656,6 +656,14 @@ namespace Loam
         public const int BuriedReach = 3;
 
         /// <summary>
+        /// What a cell across costs a buried grain's ground, against a cell of climb (1): under up to this many cells of
+        /// ground it lifts the cover in its own column (as rubble settling in a heap does); only from under more is it
+        /// squeezed sideways. (At 2, ground from the bottom of a settling heap went down beside it, lifting the grains lying
+        /// there again and again: a heap that should have come to rest kept stirring.)
+        /// </summary>
+        public const int SidewaysCost = 4;
+
+        /// <summary>
         /// The cell a grain's ground goes into, from the cell <paramref name="c"/> it is in. In the air: straight down to the
         /// first ground under it. Buried (the ground slid over it while it lay): the lowest open place close by — where it
         /// would come out if it were squeezed up — and not the top of its own column: there thousands of clods buried in
@@ -679,13 +687,15 @@ namespace Loam
                 return here;
             }
 
-            // Buried: of the columns round it (nearest rings first), the one whose open cell is lowest — counting each
-            // cell of climb and each cell across alike, so ground comes out where it is least far through the ground.
+            // Buried: of the columns round it (nearest rings first), the one whose open cell costs least to reach — a cell of
+            // climb counting one, a cell across <see cref="SidewaysCost"/>. As real ground does: a body under a thin cover
+            // lifts the cover over it (its own column); under a tall one, it is squeezed out sideways where the ground is low.
             var best = -1;
+            var bestR = 0;
             var bestCost = int.MaxValue;
             for (var r = 0; r <= BuriedReach; r++)
             {
-                if (r >= bestCost) break; // farther rings can't do better than what is found
+                if (r * SidewaysCost >= bestCost) break; // farther rings can't do better than what is found
                 for (var dz = -r; dz <= r; dz++)
                 for (var dx = -r; dx <= r; dx++)
                 {
@@ -707,14 +717,18 @@ namespace Loam
                         i -= layer;
                     }
 
-                    var cost = math.max(0, y - c.y) + r;
+                    var cost = math.max(0, y - c.y) + r * SidewaysCost;
                     if (cost >= bestCost) continue;
                     bestCost = cost;
                     best = i;
+                    bestR = r;
                 }
             }
 
-            return best >= 0 ? best : here; // nowhere open close by: its own column, as ground always went
+            // Its own column: the cell it is in — the deposit fills the first cell there with room (a cell not packed full
+            // is packed: ground goes in before it goes up). Handing it the first open cell above instead raised the surface
+            // under a settling heap with every grain, lifting the grains lying on it again and again.
+            return best >= 0 && bestR > 0 ? best : here;
         }
 
         // ------------------------------------------------------------------ saving
