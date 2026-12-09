@@ -183,6 +183,15 @@ and the impact speed that breaks one (cohesive materials hold better). `EmitVolu
 grains; `AddLump` adds one directly. A lump splits in two at the breaking speed and into single grains at twice that;
 the pieces share its ground exactly. Lumps fall apart in water or when pushed by a body; rubble never lumps.
 
+### Bound ground and crust
+
+`VoxelEditor.SetStable` binds ground (`GroundFlags.Stable`): glue, a sprayed binder. Bound ground is rigid — the soil
+step never moves it and treats it as a wall and a floor — and holds while soil carries it from below or a side; cut off,
+`IslandFinder` finds it. It is a crust, not a beam: a crust with ground behind it holds (a glued wall, a pit's rim, a
+tunnel's roof, a sprayed roof over a cavity), but a crust left standing free — one cell thick sideways, or leaning on
+nothing — cracks off as `IslandFinder.Find` looks: it is unbound and loose in the grid, listed in `Cracked` for the host
+to redraw and wake the soil there, and comes down with the soil. A strip of crust lying on plain ground stays.
+
 ### Coated grains
 
 `GranularSolver.Coat(center, radius)` marks the grains and lumps a spray touches (`FlagCoated`): glue, paint. The coat
@@ -233,7 +242,7 @@ directional light and a camera.
 | `SoilSimulation` | Slumping and sliding; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
 | `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `Capture`/`Restore`. |
 | `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`. |
-| `IslandFinder` | Ground cut off from the rest after an edit. |
+| `IslandFinder` | Ground cut off from the rest after an edit; crust standing free cracked off (`Cracked`). |
 | `FreshCuts`, `CrackPattern`, `SoftMask`, `TurfCover`, `TerrainProjection`, `GroundFlags` | Building blocks for a game's look. |
 | `GroundView` + `Loam/Ground` | Chunk meshes, colliders and a plain lit shader. |
 | `GrainView` + `Loam/Grain` | Instanced grains coloured by material, flattened as they go in. |
@@ -267,7 +276,7 @@ With lumps, the same ground is about half as many particles in the air. The soil
 
 ## Testing
 
-214 EditMode tests in `Tests/Editor`, covering:
+222 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -279,6 +288,9 @@ With lumps, the same ground is about half as many particles in the air. The soil
 - **Buried grains** (`BuriedGrainTests`) — a grain the ground slid over lifts a thin cover over it, and from under a tall
   one is squeezed out beside it where the ground is low; a blast bigger than the grain pool leaves no tower and no
   ground without room.
+- **Crust** (`BoundCrustTests`) — a glued wall, a flat coat, a block's corner, a wall two cells thick, a tunnel's roof and
+  a sprayed roof over a cavity hold; a sheet left standing when the ground behind it is dug out, a ribbon hanging from a
+  rim (straight and slanting), posts crack off and come down.
 - **Saving** (`SaveRestoreTests`) — restore at rest moves nothing; restore mid-motion carries on with all the ground;
   pending cracks keep their timing; corrupt or mismatched states are refused without side effects.
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.3
+
+A crust stands only with ground behind it.
+
+- **Crust standing free cracks off.** Bound ground held while anything carried it, so a glued crust whose ground was dug
+  out or slid away stayed in the air — a thin sheet, a ribbon hanging from a pit's rim, a post. Now `IslandFinder.Find`
+  looks over the bound ground it meets: a cell one cell thick sideways (air on both sides), or with no solid ground on
+  the side it leans on (the binary gradient over its faces), cracks off — and what leaned only on it cracks too, to the
+  end of the piece. It is left unbound and loose in the grid and listed in `IslandFinder.Cracked`; the host redraws those
+  cells and wakes the soil there. A glued wall, a pit's rim, a block's corner, a wall two cells thick, a tunnel's roof, a
+  sprayed roof over a cavity (a plate, thin only up and down) and a strip of crust lying on plain ground hold.
+- **Faster search.** The bound-ground flood marks cells in a bit array kept by the finder (cleared bit by bit after use)
+  instead of a hash set made on every call. Measured in one session against 0.3.2, 96×48×96 field, 400 searches of a
+  small edit box: no bound ground 0.47–0.59 → 0.27–0.38 ms a search; a sprayed pit (bound shell, two cells thick)
+  1.61–1.88 → 0.89–1.03 ms.
+- `LoamGround` shader: `_FORWARD_PLUS` → `_CLUSTER_LIGHT_LOOP` (the old keyword is deprecated since Unity 6.1).
+- Tests: `BoundCrustTests` (8).
+
 ## 0.3.2
 
 A buried grain's ground follows real ground more closely, and a settling heap comes to rest as before.
