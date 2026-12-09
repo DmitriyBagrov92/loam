@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Loam
@@ -35,6 +36,12 @@ namespace Loam
 
         /// <summary>Cells the soil moved, units of ground that left the grid as grains, grains that hit the ground hard — since the counters were last cleared.</summary>
         public long MovedCells, EmittedUnits, Impacts;
+
+        /// <summary>
+        /// Density units that found no room in the grid (a column full to the top of the world). Should stay 0: ground is
+        /// never lost — a nonzero count means something stacked ground where it can't stand.
+        /// </summary>
+        public long NoRoom { get; private set; }
 
         /// <summary>The ground's own clock (s): what <see cref="Step"/> has added up.</summary>
         public float Time { get; private set; }
@@ -129,7 +136,7 @@ namespace Loam
         private void Give(int cell, byte material, int units)
         {
             _touched.Clear();
-            VoxelEditor.Deposit(Grid, Palette.Granular, cell, material, units, _touched);
+            NoRoom += VoxelEditor.Deposit(Grid, Palette.Granular, cell, material, units, _touched);
             if (_touched.Count == 0) return;
             Vector3Int min = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), max = new Vector3Int(int.MinValue, int.MinValue, int.MinValue);
             foreach (var i in _touched)
@@ -181,17 +188,38 @@ namespace Loam
                     units / bursts, 0, rubble, GranularSolver.UnitsPerGrain * 2);
             }
 
-            // What found no room among the grains lies down round the crater.
-            for (var k = 0; k < 16 && left > 0; k++)
+            // What found no room among the grains lies down round the crater, spread thin over a ring of columns. (Poured
+            // into a few cells of the rim, a big blast's rest stood up in columns to the top of the world, and what was
+            // left over had no room at all.)
+            if (left > 0) SpreadAround(world, radius, (byte)material, left);
+            return result;
+        }
+
+        /// <summary>Lays <paramref name="units"/> of ground on the surface of the columns in a ring round a point, evenly.</summary>
+        private void SpreadAround(Vector3 world, float radius, byte material, int units)
+        {
+            var vs = Grid.VoxelSize;
+            var c = Grid.NearestCell(world - Origin);
+            int inner = Mathf.CeilToInt(radius / vs * 1.1f), outer = Mathf.CeilToInt(radius / vs * 2.5f);
+            var columns = new List<int2>();
+            for (var dz = -outer; dz <= outer; dz++)
+            for (var dx = -outer; dx <= outer; dx++)
             {
-                var turn = k / 16f * Mathf.PI * 2f;
-                var at = Grid.NearestCell(world - Origin + new Vector3(Mathf.Cos(turn), 0f, Mathf.Sin(turn)) * (radius * 1.2f));
-                if (!Grid.InBounds(at.x, at.y, at.z)) continue;
-                Give(Grid.Index(at.x, at.y, at.z), (byte)material, left / (16 - k));
-                left -= left / (16 - k);
+                var r2 = dx * dx + dz * dz;
+                if (r2 < inner * inner || r2 > outer * outer) continue;
+                int x = c.x + dx, z = c.z + dz;
+                if (x >= 0 && z >= 0 && x < Grid.SizeX && z < Grid.SizeZ) columns.Add(new int2(x, z));
             }
 
-            return result;
+            if (columns.Count == 0) return;
+            for (var k = 0; k < columns.Count && units > 0; k++)
+            {
+                var share = units / (columns.Count - k);
+                if (share <= 0) continue;
+                var top = GranularSolver.DropCellIn(Grid.NativeDensity, Grid.SizeX, Grid.SizeY, Grid.SizeZ, new int3(columns[k].x, Grid.SizeY - 2, columns[k].y));
+                Give(top, material, share);
+                units -= share;
+            }
         }
 
         private void Edited(DigResult result, Vector3 world, float radius)

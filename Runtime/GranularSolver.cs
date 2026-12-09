@@ -644,16 +644,77 @@ namespace Loam
             return n;
         }
 
-        /// <summary>The cell a grain falls into: straight down to the first ground below it.</summary>
+        /// <summary>The cell a grain falls into: straight down to the first ground below it (<see cref="DropCellIn"/>).</summary>
         private int DropCell(float3 p)
         {
             var g = _grid;
             var c = (int3)math.round((p - (float3)Origin) / g.VoxelSize);
-            c.x = math.clamp(c.x, 0, g.SizeX - 1);
-            c.z = math.clamp(c.z, 0, g.SizeZ - 1);
-            c.y = math.clamp(c.y, 1, g.SizeY - 2);
-            while (c.y > 1 && g.Density[g.Index(c.x, c.y - 1, c.z)] < VoxelGrid.Iso) c.y--;
-            return g.Index(c.x, c.y, c.z);
+            return DropCellIn(g.NativeDensity, g.SizeX, g.SizeY, g.SizeZ, c);
+        }
+
+        /// <summary>How far (cells) a buried grain's ground looks round for the open place it comes out at.</summary>
+        public const int BuriedReach = 3;
+
+        /// <summary>
+        /// The cell a grain's ground goes into, from the cell <paramref name="c"/> it is in. In the air: straight down to the
+        /// first ground under it. Buried (the ground slid over it while it lay): the lowest open place close by — where it
+        /// would come out if it were squeezed up — and not the top of its own column: there thousands of clods buried in
+        /// one crater stacked all their ground into one column, a tower up to the top of the world.
+        /// </summary>
+        public static int DropCellIn(NativeArray<byte> density, int sizeX, int sizeY, int sizeZ, int3 c)
+        {
+            c.x = math.clamp(c.x, 0, sizeX - 1);
+            c.z = math.clamp(c.z, 0, sizeZ - 1);
+            c.y = math.clamp(c.y, 1, sizeY - 2);
+            var layer = sizeX * sizeZ;
+            var here = (c.y * sizeZ + c.z) * sizeX + c.x;
+            if (density[here] < VoxelGrid.Iso)
+            {
+                while (c.y > 1 && density[here - layer] < VoxelGrid.Iso)
+                {
+                    c.y--;
+                    here -= layer;
+                }
+
+                return here;
+            }
+
+            // Buried: of the columns round it (nearest rings first), the one whose open cell is lowest — counting each
+            // cell of climb and each cell across alike, so ground comes out where it is least far through the ground.
+            var best = -1;
+            var bestCost = int.MaxValue;
+            for (var r = 0; r <= BuriedReach; r++)
+            {
+                if (r >= bestCost) break; // farther rings can't do better than what is found
+                for (var dz = -r; dz <= r; dz++)
+                for (var dx = -r; dx <= r; dx++)
+                {
+                    if (math.max(math.abs(dx), math.abs(dz)) != r) continue;
+                    int x = c.x + dx, z = c.z + dz;
+                    if (x < 0 || z < 0 || x >= sizeX || z >= sizeZ) continue;
+                    var y = c.y;
+                    var i = (y * sizeZ + z) * sizeX + x;
+                    while (y < sizeY - 2 && density[i] >= VoxelGrid.Iso)
+                    {
+                        y++;
+                        i += layer;
+                    }
+
+                    if (density[i] >= VoxelGrid.Iso) continue; // ground to the top: no way out here
+                    while (y > 1 && density[i - layer] < VoxelGrid.Iso)
+                    {
+                        y--;
+                        i -= layer;
+                    }
+
+                    var cost = math.max(0, y - c.y) + r;
+                    if (cost >= bestCost) continue;
+                    bestCost = cost;
+                    best = i;
+                }
+            }
+
+            return best >= 0 ? best : here; // nowhere open close by: its own column, as ground always went
         }
 
         // ------------------------------------------------------------------ saving
@@ -1290,15 +1351,7 @@ namespace Loam
             }
 
             /// <summary>The cell a grain's ground goes into: straight down to the first ground under it (never a cell in the air).</summary>
-            public int DropCell(float3 world)
-            {
-                var c = (int3)math.round(ToVoxel(world));
-                c.x = math.clamp(c.x, 0, SizeX - 1);
-                c.z = math.clamp(c.z, 0, SizeZ - 1);
-                c.y = math.clamp(c.y, 1, SizeY - 2);
-                while (c.y > 1 && Density[((c.y - 1) * SizeZ + c.z) * SizeX + c.x] < VoxelGrid.Iso) c.y--;
-                return (c.y * SizeZ + c.z) * SizeX + c.x;
-            }
+            public int DropCell(float3 world) => DropCellIn(Density, SizeX, SizeY, SizeZ, (int3)math.round(ToVoxel(world)));
 
             public bool InLiquid(float3 world)
             {

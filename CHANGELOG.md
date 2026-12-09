@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.1
+
+No towers of ground. After a blast bigger than the grain pool, ground could stack up one or two columns to the top of the
+world, and what came after had no room in the grid.
+
+- **A buried grain's ground comes out where it would be squeezed out.** The pool full, the soil slides into a crater as
+  cells (there is no room left to carry the slide as grains) and covers the clods lying there. A buried clod gave its
+  ground to the top of its own column: thousands of them in one crater stacked it up one or two columns, each new cell
+  burying the clods lying beside it — a tower up to the top of the world. Now its ground goes to the lowest open place
+  within `GranularSolver.BuriedReach` (3) cells, a cell of climb and a cell across counting alike
+  (`GranularSolver.DropCellIn`, used for every grain's ground). A grain in the air falls straight down as before.
+- **`LiveGround.Blast`** lays what the pool had no room for thinly over a ring of columns round the crater (it was
+  poured into 16 cells of the rim: towers again); **`LiveGround.NoRoom`** counts ground that found no room (should stay 0).
+- Speed, the same blast settling to rest (64×40×64 field, 3 m blast, mean of 3 runs): pool of 4 096 grains 277 → 186 ms;
+  16 384 grains 1 122 → 1 101–1 142 ms (the same; it comes to rest in 879 steps instead of 1 196, so a step does more).
+- Tests: `BuriedGrainTests` (in the air: straight down; buried in a column over low ground: out beside it, three column
+  heights; under a flat field: straight up; no way out: its own column; a blast bigger than the pool, three pool sizes:
+  no unit without room, no tower).
+
 ## 0.3.0
 
 Coated grains: glue or paint sprayed on loose ground in motion stays on it.

@@ -3,7 +3,7 @@
 [![Version](https://img.shields.io/badge/version-0.2.1-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-189%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands,
@@ -267,7 +267,7 @@ With lumps, the same ground is about half as many particles in the air. The soil
 
 ## Testing
 
-189 EditMode tests in `Tests/Editor`, covering:
+211 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -276,6 +276,8 @@ With lumps, the same ground is about half as many particles in the air. The soil
   settings; exact mass conservation; no tunnelling through ground or walls; full pools, water, bodies, ground dug away.
 - **Smooth settling** (`SettlingSmoothTests`) — every clod tracked by identity after blasts and poured loads: no hops,
   jerks, swelling back or sudden turns, including when the host's surface normal swings every frame.
+- **Buried grains** (`BuriedGrainTests`) — a grain the ground slid over gives its ground at the lowest open place close
+  by, never up its own column; a blast bigger than the grain pool leaves no tower and no ground without room.
 - **Saving** (`SaveRestoreTests`) — restore at rest moves nothing; restore mid-motion carries on with all the ground;
   pending cracks keep their timing; corrupt or mismatched states are refused without side effects.
 
