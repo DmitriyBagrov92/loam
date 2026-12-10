@@ -78,7 +78,7 @@ namespace Loam.Tests
             if (y == 6) _g.Density[_g.Index(3, 7, 3)] = 0; // (a hole reaching up to the surface cells)
             _g.Density[i] = (byte)Mathf.Max(0, _g.Density[i] - taken);
             if (_g.Density[_g.Index(3, 7, 3)] == VoxelGrid.SurfaceDensity(Surface, 7) && _g.Density[_g.Index(3, 8, 3)] == VoxelGrid.SurfaceDensity(Surface, 8))
-                Assert.Inconclusive("nothing was taken at the surface");
+                Assert.Fail("(the setup) nothing was taken at the surface: the case tests nothing");
             Assert.AreEqual(0, TurfCover.Intact(_g, 3, 3));
         }
 

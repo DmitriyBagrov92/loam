@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.4
+
+- **Its own test pyramid, run on every push.** `.github/workflows/test.yml` runs the package's EditMode tests on a
+  self-hosted Mac (`.github/run-tests.sh`: a minimal host project that references the checked-out package and lists it as
+  testable, batch Unity). Never on pull requests: a self-hosted runner must not run code from a fork.
+- **Tests that lived only in the game** are here now: `GranularSolverTests` (grains against the grid, handed back at
+  rest), `GrainSettlingTests` (a leaving grain is never in the air), `BoundGroundTests` (`SetStable`: sprayed ground holds,
+  piles, digs with its spray, is an island only when nothing carries it), `DigAndMeshTests` (digging a sphere, meshing).
+  278 tests.
+- **Fix: the package declares the Physics module** (`com.unity.modules.physics`): `GroundView` adds a `MeshCollider`, so
+  in a project without that module Loam did not compile. Found by the first run in a bare project.
+
 ## 0.3.3
 
 A crust stands only with ground behind it.
