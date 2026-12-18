@@ -1,5 +1,9 @@
 # Loam — diggable ground for Unity
 
+https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
+
+*A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
+
 [![Version](https://img.shields.io/badge/version-0.3.5-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
