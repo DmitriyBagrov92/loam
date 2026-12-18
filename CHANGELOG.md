@@ -1,5 +1,138 @@
 # Changelog
 
+## 0.3.5
+
+A heap of clods goes into the ground as it is drawn — bottom up, without shaking, hovering or blinking — and the ground
+is drawn with no face turned into it and no hole to see through.
+
+### Grains and the drawn ground
+
+- **Grains lie on the ground as it is drawn.** The mesher writes, for each cell, where it draws its vertex and across
+  which edges it draws faces (`VoxelGrid.NativeVertex`, filled by `SurfaceNetsJob`); the grains collide with those very
+  triangles — the ones the collider is cooked from — and fall back on the density only where nothing is drawn yet. A fresh
+  mound is drawn up to ~0.4 m off its lumpy density: clods lying on the density lay in the air over the ground one saw.
+  `GranularSolver.GroundBelow` gives the drawn ground's height under points.
+- **A heap goes into the ground bottom-up.** A sleeping grain checks every step that something holds it up and comes down
+  at once when it goes; what lies on a grain going into the ground comes down with it (its ball shrinks as it is drawn
+  going flat) onto the ground rising under it. The top of a grain going into the ground never rises.
+- **Ground growing into a clod lying still swallows it** (the heap's own ground going in round it, loose ground sliding
+  onto it, the drawn ground easing up): it goes into the ground where it lies once the ground is a fifth of its radius into
+  it, instead of being lifted out by as much as the ground grew and let down again as it went in (the clods at the foot of
+  a settling heap rose and sank all the while). A 2 m³ heap: 70–170 such steps where there were 400–470, in the ground in
+  6–8 s instead of 10–11. A clod younger than 0.6 s was born in the ground and is lifted out.
+- **One measure for a column's height** (`VoxelGrid.ColumnLevel`: its top ground cell and the soft layer on it, so the
+  level never jumps as a cell fills), used by the soil's creep and by `VoxelEditor.DepositAtRepose` alike. The deposit
+  counted the soft layer and the creep did not: ground laid at its angle was too steep for the creep, which took it back,
+  and the deposit laid it again — every frame, and the drawn ground under a heap jumped 4–6 cm back and forth. The creep
+  now needs a slope steeper than its angle by `Slack` (4/255 of a cell) and takes from the top down; a soft surface cell
+  wakes the cell under it. `DepositAtRepose` starts at the column's top ground cell and never lays ground across a
+  gallery's air onto its roof.
+- **Ground under lying grains is held** (`SoilSimulation.Step(time, grains)`, `GranularSolver.MarkLying`): it does not
+  slide from under a heap standing at its angle of repose; only a real slump moves it.
+- **Lumps break into their own pieces** (`GranularSolver.SetFracture`): a lump of a host's fractured shape comes apart into
+  the pieces of that shape, each where it lay in the lump — not swapped for grains of new shapes and sizes.
+- **Contacts.** The neighbour search reads the rows of cells nearest first and holds up to 160 grains; the upper of two
+  grains takes more of a contact's correction (`StackShare`, 0.3: a heap of clods stands at ~35°); two iterations.
+- **A capsule is a body** (`CapsuleA`, `CapsuleB`, `CapsuleRadius`: a character standing in the field): what lies on it or
+  leans on it rests there and rolls off; only what it walks into is shoved aside and kicked up.
+- **Solid boxes** (`SolidBox`, `VoxelGrid.SetSolids`, up to `VoxelGrid.MaxSolids` = 64): things in the field that are not
+  ground — a conveyor belt, a crate — as turned boxes. Grains land on one, lie there, roll off its edges and never fall
+  through it; a box let down onto clods squeezes them out to its sides. Its top may move (`SolidBox.Surface`): a running
+  belt carries what lies on it off its end, and a grain asleep on a top that starts moving wakes.
+- **The ground never rises into a box.** `SetSolids` stamps a ceiling on each column under a box and within a cell of it
+  (`VoxelGrid.CeilingAt`, `NativeCeiling`, `CeilingLevel`): `DepositAtRepose` never lays ground into it, the creep never
+  runs in under it, and a clod whose ground has no room there stays a clod, leaning on the box, until the box goes
+  (`GranularSolver.HeldCount`: with `Count` equal to it the grains are at rest). The ground round the columns a box
+  let go of — taken away, moved off or lifted — is woken and slides: `SoilSimulation.ActiveCount` counts it, so a host
+  that steps the soil only while something is awake steps it then.
+- **Where the drawn ground is**, for anything a host moves (`GranularSolver.NearestSurface`, `NearestSurfaces` for many
+  points in one Burst job, `InGround`): the signed distance to the drawn surface, its nearest point and its outward
+  normal — the angle-weighted pseudonormal where the nearest point is an edge or a corner, so the side is right on either
+  side of a ridge or a pit. Of two faces as near at points a hair apart, the one the point lies more squarely off decides
+  the side: a point over a sliver folded under the top — straight over the top just inside its edge, and as near the
+  sliver's edge — was otherwise 10–15 cm deep in the ground whenever the sliver was looked at first (points over flat ground on a layer of grid corners, beside its folds, taken for inside it: 349–935 a ground → 0).
+- `LiveGround`: `DepositsAtRepose`, `GrainsHoldGround`.
+
+### The drawn ground
+
+- **No face of the ground faces into it, and none lets the ground be seen through.** Rounded (`SurfaceRelax`) and
+  roughened (`TerrainDetail`), a vertex of lumpy ground could sink past a small step's edge: the step's side lay squashed
+  in the floor beside it and, as wound, faced down into it a third of the time — a body lying there was pushed into the
+  ground, and from above one saw through it. And the top and the underside of ground a cell thin — a crust, a lip — were
+  smoothed toward each other and crossed: the crust was drawn inside out over most of it.
+  - `VoxelGrid.QuadCut` cuts a quad on its other diagonal where a triangle of the first cut turns more than 60° from its
+    edge and the other cut's worse triangle turns less. Each triangle faces its edge's air corner, as Surface Nets winds
+    it — a small step's side squashed nearly flat faces the way its step does, so seen past the step's lip it is the
+    step's own face. Only a triangle folded back over its edge, or one turned more than 60° in a pinched quad — one of
+    whose cuts folds a triangle more than 15° back (`Pinched`), its corners seen along the edge making no convex quad —
+    whose vertices left their quarters round the edge by more than `PastQuarter` (0.15 of a cell: a step squashed flat),
+    faces the way the ground round it faces (`Windings`, `SquashedNormal`; the mesher keeps which in `TurnX/Y/Z`). A quad
+    whose corners still make a convex quad is a wall, however tilted: the underside of a small bump's top, pulled out past
+    its foot by the rounding, faces down — it is under the lip, and a camera looking in low under it sees its front. The
+    meshers, the solver's
+    drawn faces and what reads the faces back (`TerrainSurface.Cut`, `TerrainSurface.Over(…, cut, …)`) cut a quad alike,
+    from its vertices as they are kept (`VoxelGrid.KeptVertex`).
+  - The relief keeps each vertex in its cell (`TerrainDetail.ApplyInCell`): it moves a vertex no nearer a face of its cell
+    than `Margin` (0.02 of a cell), and its reach shrinks to nothing at the faces, so the surface does not jump as it rises
+    through a layer of cells. Pushed past its cell, a small step's vertices crossed each other and its side folded over
+    its top. (Held to the cell's box instead, a vertex jumped by up to the relief's height as its surface went from one
+    cell into the next, and the clods lying on a heap shook.)
+  - `SurfaceRelax` holds a vertex on its side of thin ground: it never crosses the face it shares with a neighbour whose
+    normal is a right angle or more from its own, nor the middle of the cell between it and one facing away two cells
+    off, and it is not smoothed toward one facing away. The sides held ride in the relaxed vertex's w (1 + the sides);
+    `SurfaceRelax.Hold` keeps the roughened vertex inside them. `TerrainSurface.Vertex` takes the relaxed `float4` (the
+    `float3` overload is obsolete: without w it cannot hold the vertex).
+  - Rays meeting a face from behind first (the ground seen through), 0.3.4 → 0.3.5: over 27 grounds — craters, heaps, crusts, slumps, flat ground on a layer of grid corners — about 6.65 million rays falling at 5°–90°: 1 115 (330 of them steeper than 45°) → 8, all at 30° or less (seven at 10° or less)
+- **Specks of ground are not drawn.** A blast leaves specks round its crater — samples a hair over the iso with none of
+  their neighbours solid — and ground thrown back leaves more on its floor. Smoothed, a piece of the surface joined to
+  nothing else shrinks to a point or a needle, and the relief and the 6 mm a drawn vertex is kept to crumple it: faces
+  facing every way, some inside out, blinking as the ground round them changes. A find falling past one, 10–40 cm off it
+  in the crater's air, was taken for 10–50 cm deep in the ground and held in the air there. A piece of up to
+  `SurfaceRelax.Speck` (20) vertices joined to each other and to nothing else — up to about four samples, or a bubble of
+  air that small — has no vertex now (w = 0): the meshers, the drawn faces and the water's ground (sample
+  `WaterOnGround`) leave it out. Its density is untouched; where no face is near, the density stands for the ground.
+  Points under the open sky round a crater taken for inside the ground, three seeds of ~129 000: 1 703, 4 421, 3 625 → 0.
+- **Past the field's sides nothing is in its ground.** The drawn faces end at the field's sides: where the ground's
+  surface lay on a row of samples, the rim drew slivers in a side's plane, and a thing lying a few centimetres over the
+  rim on the host's ground beyond was taken for 0.1–0.4 m in the ground behind them.
+- The drawn surface is not 0.3.4's to the bit (the quads' cuts, the relief kept in its cell, specks left out): meshes, and
+  anything a host fingerprints from them, differ.
+
+### Faster
+
+Against 0.3.4 in one run on the same machine (Editor, Burst, safety checks off; medians):
+
+| Work | 0.3.4 | 0.3.5 | |
+|---|---:|---:|---:|
+| A solver step, 8,000 / 16,000 / 32,000 grains' worth in flight | 0.55 / 0.94 / 1.64 ms | 0.45 / 0.79 / 1.37 ms | ×0.82–0.84 |
+| A solver step, 16,000 settling | 1.64 ms | 1.44 ms | ×0.88 |
+| A big blast's ejecta made into lumps (24 bursts of 1,500) | 272 ms | 2.7 ms | ×0.01 |
+| A blast in live ground, 4 s of steps (its worst step) | 127 ms (1.05) | 103 ms (0.84) | ×0.81 (×0.80) |
+| Smoothing a 96×48×96 field, three grounds | 5.6–5.9 ms | 3.7–4.1 ms | ×0.66–0.70 |
+| Meshing it with detail, three grounds | 7.6–8.2 ms | 5.8–6.3 ms | ×0.77–0.78 |
+| A game's frames after a blast on drawn ground: the step, then the changed chunks meshed (its worst frame) | 218 ms (1.43) | 223 ms (1.41) | ×1.02 (×0.99) |
+
+On drawn ground the grains touch the surface as it is drawn: the step alone costs ×1.18 there, the faster smoothing and
+meshing pay for it, and a game's frame costs what it did (the ranges overlap; ×1.00 in an earlier run).
+
+- **Lumps form from their neighbours on the emission lattice** (`EmitVolume`): a grain touches only the six grains next to
+  it on the lattice it was laid on, so a lump grows through those — the same lumps as before, bit for bit, in a fraction
+  of the time (a burst of 4 000 grains: 265 ms → 6 ms). A seismic blast's 24 bursts took a third of a second to form their
+  lumps.
+- **`MarkLying`, `SoftMask.Flush` and `SoftMask.Ease` are Burst jobs** (`MarkLying` ran every soil tick over every grain in
+  plain C#: ~20 ms a tick after a big blast; a crater's worth of turf changing took ~14 ms a frame).
+- **Smoothing** (`SurfaceRelax.Vertices`) reads each row of cells with a window of four samples, takes a cell's joins from
+  its corners, and each pass moves only the vertices the chunk's own still take from; its output is the same to the bit.
+- Tests compare byte arrays without boxing every byte (`SaveRestoreTests`, `ClumpTests`: the slowest went 5.6 s → 0.3 s).
+
+### Tests
+
+360 EditMode tests (0.3.4: 214). New: `HeapGroundTests` (a heap poured on flat ground, a slope and into a pit, watched
+frame by frame as it is drawn), `DrawnGroundTests`, `SolidBoxTests`, `CapsuleGrainTests`, `FoldedFaceTests` (falling rays
+on five grounds; flat ground on a layer of grid corners seen slanting from every side, six ways; small bumps on flat
+ground seen from as low as 4°, four ways; the relief keeping each vertex in its cell; chunks relaxed as the whole field),
+and more in `GrainSettlingTests` and `SoilSimulationTests`.
+
 ## 0.3.4
 
 - **Its own test pyramid, run on every push.** `.github/workflows/test.yml` runs the package's EditMode tests on a

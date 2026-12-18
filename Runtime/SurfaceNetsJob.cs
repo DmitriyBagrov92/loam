@@ -70,6 +70,12 @@ namespace Loam
         [NativeDisableParallelForRestriction] public NativeArray<TerrainLook> HistoryFromLook, HistoryToLook;
         /// <summary>The ease clock now (<see cref="TerrainEase.Clock"/>).</summary>
         public float Now;
+        /// <summary>
+        /// The grid's <see cref="VoxelGrid.NativeVertex"/>: each chunk writes, for its own cells, where it draws their
+        /// vertices and across which edges it draws faces (the grains lie on the ground as it is drawn). Must be the
+        /// grid's (or any array of its length).
+        /// </summary>
+        [NativeDisableParallelForRestriction] public NativeArray<int> Vertex;
 
         private const byte Iso = VoxelGrid.Iso;
         /// <summary>A target closer than this (m, squared) to the one remembered is the same target: the ease carries on as it is.</summary>
@@ -146,6 +152,36 @@ namespace Loam
             }
         }
 
+        /// <summary>
+        /// Writes the bounds of the blocks of a chunk's cells after the cells (<see cref="VoxelGrid.NativeVertex"/>): from
+        /// <paramref name="far"/> (per block, the farthest offset along each axis) and <paramref name="layers"/> (per block,
+        /// its layers with a face drawn from a cell) — or, not created (a chunk not aligned to the blocks),
+        /// <see cref="VoxelGrid.AnyVertexBound"/> for every block it touches.
+        /// </summary>
+        private void WriteBounds(int cx0, int cy0, int cz0, int size, NativeArray<int3> far, NativeArray<int> layers)
+        {
+            const int block = VoxelGrid.VertexBlock;
+            int bx = VoxelGrid.VertexBlocks(SizeX), by = VoxelGrid.VertexBlocks(SizeY), bz = VoxelGrid.VertexBlocks(SizeZ);
+            var at = SizeX * SizeY * SizeZ;
+            var lo = math.max(new int3(cx0, cy0, cz0), 0) / block;
+            var hi = math.min(new int3(cx0, cy0, cz0) + size - 1, new int3(SizeX, SizeY, SizeZ) - 1) / block;
+            var blocks = size / block;
+            for (var y = lo.y; y <= hi.y; y++)
+            for (var z = lo.z; z <= hi.z; z++)
+            for (var x = lo.x; x <= hi.x; x++)
+            {
+                var bound = VoxelGrid.AnyVertexBound;
+                if (far.IsCreated)
+                {
+                    var b = ((y - cy0 / block) * blocks + z - cz0 / block) * blocks + x - cx0 / block;
+                    var m = far[b];
+                    bound = m.x | (m.y << 8) | (m.z << 16) | (layers[b] << 24);
+                }
+
+                Vertex[at + (y * bz + z) * bx + x] = bound;
+            }
+        }
+
         public unsafe void Execute(int index)
         {
             var o = ChunkOrigins[index];
@@ -153,6 +189,8 @@ namespace Loam
             var span = size + 1;
             var cache = new NativeArray<int>(span * span * span, Allocator.Temp);
             for (var i = 0; i < cache.Length; i++) cache[i] = -1;
+            // Each cached vertex as NativeVertex keeps it (grid space): how its quads are cut (VoxelGrid.QuadCut).
+            var kept = new NativeArray<float3>(span * span * span, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var verts = new NativeList<TerrainVertex>(2048, Allocator.Temp);
             var eases = new NativeList<TerrainEaseVertex>(2048, Allocator.Temp);
             // What this chunk remembers is written into its slot's other buffer (cleared first: a cell with no vertex
@@ -167,6 +205,22 @@ namespace Loam
                 var nothing = new float3(float.NaN, 0, 0);
                 for (var c = 0; c < own; c++) HistoryTo[write + c] = nothing;
             }
+
+            // What this chunk says of where its ground is drawn is said anew: a cell the surface has left has nothing.
+            for (var y = cy0; y < cy0 + size && y < SizeY; y++)
+            for (var z = cz0; z < cz0 + size && z < SizeZ; z++)
+            for (var x = cx0; x < cx0 + size && x < SizeX; x++)
+                Vertex[Idx(x, y, z)] = VoxelGrid.NoVertex;
+
+            // How far the vertices of each block of this chunk's cells lie off their cells' middles (VoxelGrid.NativeVertex,
+            // after the cells): kept as they are written. A chunk not aligned to the blocks says "anywhere" of each it
+            // touches — a block it shares with another chunk is not its alone to say.
+            const int block = VoxelGrid.VertexBlock;
+            var bounded = Vertex.Length >= SizeX * SizeY * SizeZ + VoxelGrid.VertexBlocks(SizeX) * VoxelGrid.VertexBlocks(SizeY) * VoxelGrid.VertexBlocks(SizeZ);
+            var aligned = size % block == 0 && cx0 >= 0 && cy0 >= 0 && cz0 >= 0 && cx0 % block == 0 && cy0 % block == 0 && cz0 % block == 0;
+            var blocks = size / block;
+            var far = bounded && aligned ? new NativeArray<int3>(blocks * blocks * blocks, Allocator.Temp) : default;
+            var layers = far.IsCreated ? new NativeArray<int>(blocks * blocks * blocks, Allocator.Temp) : default;
 
             var tris = new NativeList<int>(4096, Allocator.Temp);
             var d = stackalloc float[8];
@@ -195,7 +249,9 @@ namespace Loam
                         if (mask == 0 || mask == 255) continue;
 
                         // Vertex: Surface Nets crossing average, relaxed with its neighbours (see SurfaceRelax).
-                        var local = relaxed[((cy - cy0 + 1) * span + (cz - cz0 + 1)) * span + (cx - cx0 + 1)].xyz;
+                        var relax = relaxed[((cy - cy0 + 1) * span + (cz - cz0 + 1)) * span + (cx - cx0 + 1)];
+                        if (relax.w == 0f) continue; // (a speck, not drawn: SurfaceRelax.Speck)
+                        var local = relax.xyz;
                         var gx = (d[1] + d[3] + d[5] + d[7]) - (d[0] + d[2] + d[4] + d[6]);
                         var gy = (d[2] + d[3] + d[6] + d[7]) - (d[0] + d[1] + d[4] + d[5]);
                         var gz = (d[4] + d[5] + d[6] + d[7]) - (d[0] + d[1] + d[2] + d[3]);
@@ -237,10 +293,24 @@ namespace Loam
                         var mi = Material[di];
                         var cell = new float3(cx, cy, cz) + local;
                         if (Detail > 0f && !SurfaceRelax.OnBorder(cx, cz, SizeX, SizeZ)) // the rim stays on the boundary line
-                            TerrainDetail.Apply(ref cell, ref n, Detail * TerrainDetail.Amplitude(looseW * inv));
+                        {
+                            TerrainDetail.ApplyInCell(ref cell, ref n, Detail * TerrainDetail.Amplitude(looseW * inv), new int3(cx, cy, cz));
+                            cell = SurfaceRelax.Hold(cell, new int3(cx, cy, cz), relax.w); // (thin ground stays the right way out)
+                        }
 
+                        if (cx >= cx0 && cy >= cy0 && cz >= cz0) // (its own cells only)
+                        {
+                            var packed = VoxelGrid.PackVertex(cell - new float3(cx + 0.5f, cy + 0.5f, cz + 0.5f));
+                            Vertex[Idx(cx, cy, cz)] = packed;
+                            if (far.IsCreated)
+                            {
+                                var b = (((cy - cy0) / block) * blocks + (cz - cz0) / block) * blocks + (cx - cx0) / block;
+                                far[b] = math.max(far[b], math.abs(new int3((sbyte)(packed & 0xFF), (sbyte)((packed >> 8) & 0xFF), (sbyte)((packed >> 16) & 0xFF))));
+                            }
+                        }
                         var cell0 = ((cy - cy0 + 1) * span + (cz - cz0 + 1)) * span + (cx - cx0 + 1);
                         cache[cell0] = verts.Length;
+                        kept[cell0] = VoxelGrid.KeptVertex(cell, cx, cy, cz);
                         var vertex = new TerrainVertex
                         {
                             Position = (cell - origin) * VoxelSize,
@@ -342,13 +412,28 @@ namespace Loam
             for (var x = cx0; x < cx0 + size && x < SizeX; x++)
             {
                 var s0 = Solid(x, y, z);
+                var drawn = 0; // (the faces drawn here, for what lies on the ground as it is drawn: VoxelGrid.NativeVertex)
                 if (x + 1 < SizeX && y >= 1 && z >= 1 && y <= SizeY - 2 && z <= SizeZ - 2 && s0 != Solid(x + 1, y, z))
-                    Quad(ref tris, cache, span, o, new int3(x, y - 1, z - 1), new int3(x, y, z - 1), new int3(x, y, z), new int3(x, y - 1, z), s0);
+                {
+                    drawn |= Quad(ref tris, verts, cache, kept, span, o, new int3(x, y - 1, z - 1), new int3(x, y, z - 1), new int3(x, y, z), new int3(x, y - 1, z), s0, 0);
+                }
+
                 if (y + 1 < SizeY && x >= 1 && z >= 1 && x <= SizeX - 2 && z <= SizeZ - 2 && s0 != Solid(x, y + 1, z))
-                    Quad(ref tris, cache, span, o, new int3(x - 1, y, z - 1), new int3(x - 1, y, z), new int3(x, y, z), new int3(x, y, z - 1), s0);
+                {
+                    drawn |= Quad(ref tris, verts, cache, kept, span, o, new int3(x - 1, y, z - 1), new int3(x - 1, y, z), new int3(x, y, z), new int3(x, y, z - 1), s0, 1);
+                }
+
                 if (z + 1 < SizeZ && x >= 1 && y >= 1 && x <= SizeX - 2 && y <= SizeY - 2 && s0 != Solid(x, y, z + 1))
-                    Quad(ref tris, cache, span, o, new int3(x - 1, y - 1, z), new int3(x, y - 1, z), new int3(x, y, z), new int3(x - 1, y, z), s0);
+                {
+                    drawn |= Quad(ref tris, verts, cache, kept, span, o, new int3(x - 1, y - 1, z), new int3(x, y - 1, z), new int3(x, y, z), new int3(x - 1, y, z), s0, 2);
+                }
+
+                if (drawn == 0) continue;
+                Vertex[Idx(x, y, z)] |= drawn | (s0 ? VoxelGrid.CornerSolid : 0);
+                if (layers.IsCreated) layers[(((y - cy0) / block) * blocks + (z - cz0) / block) * blocks + (x - cx0) / block] |= 1 << ((y - cy0) % block);
             }
+
+            if (bounded) WriteBounds(cx0, cy0, cz0, size, far, layers);
 
             // Pass 3: along the field boundary the rim turns down and out, under the ground outside (SurfaceRelax.BorderFlange).
             // Same order as SurfaceNetsMesher.
@@ -412,23 +497,47 @@ namespace Loam
             Bounds[index] = new float3x2(bmin, bmax);
         }
 
-        private static void Quad(ref NativeList<int> tris, NativeArray<int> cache, int span, int3 o, int3 a, int3 b, int3 c, int3 d, bool lowerSolid)
+        /// <summary>
+        /// The quad of the four cells round a grid edge along <paramref name="axis"/>, cut
+        /// into two triangles as <see cref="VoxelGrid.QuadCut"/> says, each with its front out of the ground. What it says
+        /// of the edge's cell (<see cref="VoxelGrid.NativeVertex"/>): <see cref="VoxelGrid.EdgeX"/> (Y, Z) — drawn — and
+        /// <see cref="VoxelGrid.TurnX"/> (Y, Z) if it turned triangles that lie off the edge; nothing if a cell round the
+        /// edge has no vertex (a speck's, <see cref="SurfaceRelax.Speck"/>).
+        /// </summary>
+        private static int Quad(ref NativeList<int> tris, NativeList<TerrainVertex> verts, NativeArray<int> cache, NativeArray<float3> kept, int span,
+            int3 o, int3 a, int3 b, int3 c, int3 d, bool lowerSolid, int axis)
         {
-            var va = cache[CacheIndex(a - o, span)];
-            var vb = cache[CacheIndex(b - o, span)];
-            var vc = cache[CacheIndex(c - o, span)];
-            var vd = cache[CacheIndex(d - o, span)];
-            if (va < 0 || vb < 0 || vc < 0 || vd < 0) return;
-            if (lowerSolid)
+            int ia = CacheIndex(a - o, span), ib = CacheIndex(b - o, span), ic = CacheIndex(c - o, span), id = CacheIndex(d - o, span);
+            var va = cache[ia];
+            var vb = cache[ib];
+            var vc = cache[ic];
+            var vd = cache[id];
+            if (va < 0 || vb < 0 || vc < 0 || vd < 0) return 0; // (a speck's: SurfaceRelax.Speck)
+            float3 ka = kept[ia], kb = kept[ib], kc = kept[ic], kd = kept[id];
+            var cut = VoxelGrid.QuadCut(ka, kb, kc, kd, axis, c, out var squashed);
+            var turned = squashed != 0 && math.dot(VoxelGrid.SquashedNormal(ka, kb, kc, kd, cut, squashed),
+                verts[va].Normal + verts[vb].Normal + verts[vc].Normal + verts[vd].Normal) < 0f;
+            VoxelGrid.Windings(ka, kb, kc, kd, cut, squashed, lowerSolid, turned, out var first, out var second);
+            if ((cut & VoxelGrid.QuadOtherDiagonal) != 0)
             {
-                tris.Add(va); tris.Add(vb); tris.Add(vc);
-                tris.Add(va); tris.Add(vc); tris.Add(vd);
+                Triangle(ref tris, va, vb, vd, first);
+                Triangle(ref tris, vb, vc, vd, second);
             }
             else
             {
-                tris.Add(va); tris.Add(vc); tris.Add(vb);
-                tris.Add(va); tris.Add(vd); tris.Add(vc);
+                Triangle(ref tris, va, vb, vc, first);
+                Triangle(ref tris, va, vc, vd, second);
             }
+
+            return (VoxelGrid.EdgeX << axis) | (turned ? VoxelGrid.TurnX << axis : 0);
+        }
+
+        /// <summary>A triangle wound as given (its front to +axis), or turned round.</summary>
+        private static void Triangle(ref NativeList<int> tris, int p, int q, int r, bool asGiven)
+        {
+            tris.Add(p);
+            tris.Add(asGiven ? q : r);
+            tris.Add(asGiven ? r : q);
         }
 
         /// <summary>The strip between two neighbouring rim vertices and their flange vertices (each rim vertex's index + 1), facing up.</summary>

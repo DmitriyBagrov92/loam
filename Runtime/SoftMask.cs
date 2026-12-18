@@ -1,5 +1,8 @@
 using System;
-using UnityEngine;
+using Unity.Burst;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 
 namespace Loam
 {
@@ -79,31 +82,10 @@ namespace Loam
             _ez0 = Math.Min(_ez0, fz0);
             _ex1 = Math.Max(_ex1, fx1);
             _ez1 = Math.Max(_ez1, fz1);
-            var r2 = Radius * Radius;
-            for (var fz = fz0; fz <= fz1; fz++)
-            for (var fx = fx0; fx <= fx1; fx++)
+            unsafe
             {
-                // Fine texel centre in column units (column centres sit on integers, like the coarse texture's texels).
-                var cx = (fx + 0.5f) / Scale - 0.5f;
-                var cz = (fz + 0.5f) / Scale - 0.5f;
-                int ax = Mathf.CeilToInt(cx - Radius), bx = Mathf.FloorToInt(cx + Radius);
-                int az = Mathf.CeilToInt(cz - Radius), bz = Mathf.FloorToInt(cz + Radius);
-                float sum = 0f, wsum = 0f;
-                for (var z = az; z <= bz; z++)
-                for (var x = ax; x <= bx; x++)
-                {
-                    float dx = x - cx, dz = z - cz;
-                    var d2 = dx * dx + dz * dz;
-                    if (d2 >= r2) continue;
-                    var t = 1f - d2 / r2;
-                    var w = t * t;
-                    // Outside the field counts as the nearest edge column (no dark rim at the border).
-                    var on = _flags[Mathf.Clamp(z, 0, _sz - 1) * _sx + Mathf.Clamp(x, 0, _sx - 1)];
-                    sum += w * (on / 255f);
-                    wsum += w;
-                }
-
-                _target[fz * Width + fx] = (byte)Mathf.RoundToInt(wsum > 0f ? sum / wsum * 255f : 0f);
+                fixed (byte* flags = _flags, target = _target)
+                    new FlushJob { Flags = flags, Target = target, Sx = _sx, Sz = _sz, Width = Width, X0 = fx0, Z0 = fz0, X1 = fx1, Z1 = fz1 }.Run();
             }
 
             return true;
@@ -117,17 +99,14 @@ namespace Loam
             var step = (int)_easeCarry;
             if (step < 1) return false;
             _easeCarry -= step;
-            var moving = false;
-            for (var fz = _ez0; fz <= _ez1; fz++)
-            for (var fx = _ex0; fx <= _ex1; fx++)
+            var moved = 0;
+            unsafe
             {
-                var i = fz * Width + fx;
-                int shown = Pixels[i], target = _target[i];
-                if (shown == target) continue;
-                Pixels[i] = (byte)(shown < target ? Math.Min(target, shown + step) : Math.Max(target, shown - step));
-                moving = true;
+                fixed (byte* pixels = Pixels, target = _target)
+                    new EaseJob { Pixels = pixels, Target = target, Width = Width, X0 = _ex0, Z0 = _ez0, X1 = _ex1, Z1 = _ez1, Step = step, Moved = &moved }.Run();
             }
 
+            var moving = moved != 0;
             if (!moving)
             {
                 _ex0 = _ez0 = int.MaxValue;
@@ -136,6 +115,74 @@ namespace Loam
             }
 
             return moving;
+        }
+
+        /// <summary>
+        /// <see cref="Flush"/>'s work: each fine texel of the window, a soft-kernel average of the columns around it. (In plain
+        /// C# a blast's shower of ground — turf changing all over a crater — took a tenth of a frame each frame.)
+        /// </summary>
+        [BurstCompile]
+        private unsafe struct FlushJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public byte* Flags;
+            [NativeDisableUnsafePtrRestriction] public byte* Target;
+            public int Sx, Sz, Width, X0, Z0, X1, Z1;
+
+            public void Execute()
+            {
+                var r2 = Radius * Radius;
+                for (var fz = Z0; fz <= Z1; fz++)
+                for (var fx = X0; fx <= X1; fx++)
+                {
+                    // Fine texel centre in column units (column centres sit on integers, like the coarse texture's texels).
+                    var cx = (fx + 0.5f) / Scale - 0.5f;
+                    var cz = (fz + 0.5f) / Scale - 0.5f;
+                    int ax = (int)math.ceil(cx - Radius), bx = (int)math.floor(cx + Radius);
+                    int az = (int)math.ceil(cz - Radius), bz = (int)math.floor(cz + Radius);
+                    float sum = 0f, wsum = 0f;
+                    for (var z = az; z <= bz; z++)
+                    for (var x = ax; x <= bx; x++)
+                    {
+                        float dx = x - cx, dz = z - cz;
+                        var d2 = dx * dx + dz * dz;
+                        if (d2 >= r2) continue;
+                        var t = 1f - d2 / r2;
+                        var w = t * t;
+                        // Outside the field counts as the nearest edge column (no dark rim at the border).
+                        var on = Flags[math.clamp(z, 0, Sz - 1) * Sx + math.clamp(x, 0, Sx - 1)];
+                        sum += w * (on / 255f);
+                        wsum += w;
+                    }
+
+                    Target[fz * Width + fx] = (byte)(int)math.round(wsum > 0f ? sum / wsum * 255f : 0f);
+                }
+            }
+        }
+
+        /// <summary><see cref="Ease"/>'s work: every texel of the easing window a step nearer its target.</summary>
+        [BurstCompile]
+        private unsafe struct EaseJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public byte* Pixels;
+            [NativeDisableUnsafePtrRestriction] public byte* Target;
+            [NativeDisableUnsafePtrRestriction] public int* Moved;
+            public int Width, X0, Z0, X1, Z1, Step;
+
+            public void Execute()
+            {
+                var moving = 0;
+                for (var fz = Z0; fz <= Z1; fz++)
+                for (var fx = X0; fx <= X1; fx++)
+                {
+                    var i = fz * Width + fx;
+                    int shown = Pixels[i], target = Target[i];
+                    if (shown == target) continue;
+                    Pixels[i] = (byte)(shown < target ? math.min(target, shown + Step) : math.max(target, shown - Step));
+                    moving = 1;
+                }
+
+                *Moved = moving;
+            }
         }
     }
 }

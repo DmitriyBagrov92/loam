@@ -363,7 +363,8 @@ namespace Loam.Samples
             if (!Vertex(relaxed, c0, new int3(x - 1, y, z - 1), out var a) || !Vertex(relaxed, c0, new int3(x - 1, y, z), out var b)
                 || !Vertex(relaxed, c0, new int3(x, y, z), out var c) || !Vertex(relaxed, c0, new int3(x, y, z - 1), out var d))
                 return false;
-            if (TerrainSurface.Over(a, b, c, d, x, z, out h)) return true;
+            var cut = TerrainSurface.Cut(a, b, c, d, new int3(x - 1, y, z - 1), new int3(x - 1, y, z), new int3(x, y, z), new int3(x, y, z - 1), 1);
+            if (TerrainSurface.Over(a, b, c, d, cut, x, z, out h)) return true;
 
             // Relaxation and relief slid that quad off the point (next to a wall, on a steep bank): the point lies under a
             // neighbouring quad. Of the faces around that look the right way, the one nearest in height is the surface.
@@ -378,28 +379,39 @@ namespace Loam.Samples
                 var s0 = Solid(ex, ey, ez);
                 // Edge +x: cells (ex, ey−1, ez−1), (ex, ey, ez−1), (ex, ey, ez), (ex, ey−1, ez).
                 if (s0 != Solid(ex + 1, ey, ez))
-                    Try(relaxed, c0, new int3(ex, ey - 1, ez - 1), new int3(ex, ey, ez - 1), new int3(ex, ey, ez), new int3(ex, ey - 1, ez), s0, floor, x, z, guess, ref best);
+                    Try(relaxed, c0, new int3(ex, ey - 1, ez - 1), new int3(ex, ey, ez - 1), new int3(ex, ey, ez), new int3(ex, ey - 1, ez), 0, s0, floor, x, z, guess, ref best);
                 // Edge +y: cells (ex−1, ey, ez−1), (ex−1, ey, ez), (ex, ey, ez), (ex, ey, ez−1).
                 if (s0 != Solid(ex, ey + 1, ez))
-                    Try(relaxed, c0, new int3(ex - 1, ey, ez - 1), new int3(ex - 1, ey, ez), new int3(ex, ey, ez), new int3(ex, ey, ez - 1), s0, floor, x, z, guess, ref best);
+                    Try(relaxed, c0, new int3(ex - 1, ey, ez - 1), new int3(ex - 1, ey, ez), new int3(ex, ey, ez), new int3(ex, ey, ez - 1), 1, s0, floor, x, z, guess, ref best);
                 // Edge +z: cells (ex−1, ey−1, ez), (ex, ey−1, ez), (ex, ey, ez), (ex−1, ey, ez).
                 if (s0 != Solid(ex, ey, ez + 1))
-                    Try(relaxed, c0, new int3(ex - 1, ey - 1, ez), new int3(ex, ey - 1, ez), new int3(ex, ey, ez), new int3(ex - 1, ey, ez), s0, floor, x, z, guess, ref best);
+                    Try(relaxed, c0, new int3(ex - 1, ey - 1, ez), new int3(ex, ey - 1, ez), new int3(ex, ey, ez), new int3(ex - 1, ey, ez), 2, s0, floor, x, z, guess, ref best);
             }
 
             h = math.isnan(best) ? guess : best;
             return true;
         }
 
-        /// <summary>One mesh quad (in the meshers' cell order; <paramref name="lowerSolid"/> picks its winding) as a candidate surface over (x, z).</summary>
-        private void Try(NativeArray<float4> relaxed, int3 c0, int3 ca, int3 cb, int3 cc, int3 cd, bool lowerSolid, bool floor, int x, int z,
-            float guess, ref float best)
+        /// <summary>
+        /// One mesh quad round an edge along <paramref name="axis"/> (in the meshers' cell order, cut as they cut it;
+        /// <paramref name="lowerSolid"/> picks its winding) as a candidate surface over (x, z).
+        /// </summary>
+        private void Try(NativeArray<float4> relaxed, int3 c0, int3 ca, int3 cb, int3 cc, int3 cd, int axis, bool lowerSolid, bool floor,
+            int x, int z, float guess, ref float best)
         {
             if (!Vertex(relaxed, c0, ca, out var a) || !Vertex(relaxed, c0, cb, out var b) || !Vertex(relaxed, c0, cc, out var c)
                 || !Vertex(relaxed, c0, cd, out var d))
                 return;
-            Face(a, b, c, lowerSolid, floor, x, z, guess, ref best);
-            Face(a, c, d, lowerSolid, floor, x, z, guess, ref best);
+            if ((TerrainSurface.Cut(a, b, c, d, ca, cb, cc, cd, axis) & VoxelGrid.QuadOtherDiagonal) != 0)
+            {
+                Face(a, b, d, lowerSolid, floor, x, z, guess, ref best);
+                Face(b, c, d, lowerSolid, floor, x, z, guess, ref best);
+            }
+            else
+            {
+                Face(a, b, c, lowerSolid, floor, x, z, guess, ref best);
+                Face(a, c, d, lowerSolid, floor, x, z, guess, ref best);
+            }
         }
 
         private static void Face(float3 a, float3 b, float3 c, bool lowerSolid, bool floor, int x, int z, float guess, ref float best)
@@ -418,7 +430,7 @@ namespace Loam.Samples
             if (math.any(l < 0) || math.any(l >= Span)) return false;
             var r = relaxed[(l.y * Span + l.z) * Span + l.x];
             if (r.w <= 0f) return false;
-            p = TerrainSurface.Vertex(Density, Loose, SizeX, SizeY, SizeZ, cell, r.xyz, Detail);
+            p = TerrainSurface.Vertex(Density, Loose, SizeX, SizeY, SizeZ, cell, r, Detail);
             return true;
         }
     }

@@ -215,5 +215,25 @@ namespace Loam.Tests
             Fill(16, 18, 12, 14, 14, 16, Soil);
             Assert.AreEqual(0, finder.Find(new Vector3Int(4, 3, 4), new Vector3Int(18, 14, 16)));
         }
+
+        /// <summary>
+        /// A column's level (the one measure the creep and ground laid at its angle use) does not jump when the soft cell under
+        /// a film of loose ground fills past the iso: the film counts all the while. (It counted only from then on — the level
+        /// jumped by the film, ground laid at its angle a moment before was too steep the moment after, and crept on: laid,
+        /// then taken, under every heap going in on a slope.)
+        /// </summary>
+        [TestCase(21)]
+        [TestCase(60)]
+        [TestCase(100)]
+        public void AColumnsLevel_DoesNotJump_WhenTheSoftCellUnderAFilmFills(int film)
+        {
+            _g.Density[_g.Index(5, 3, 5)] = 127;
+            _g.Density[_g.Index(5, 4, 5)] = (byte)film;
+            _g.Material[_g.Index(5, 3, 5)] = _g.Material[_g.Index(5, 4, 5)] = Soil;
+            var before = VoxelGrid.ColumnLevel(_g.Density, _g.SizeX, _g.SizeY, _g.SizeZ, 5, 5, 3, 8);
+            _g.Density[_g.Index(5, 3, 5)] = 128; // one unit more
+            var after = VoxelGrid.ColumnLevel(_g.Density, _g.SizeX, _g.SizeY, _g.SizeZ, 5, 5, 3, 8);
+            Assert.AreEqual(1f / 255f, after - before, 0.5f / 255f, $"a film of {film} over it: one unit more raised the level by {(after - before) * 255f:F1} units");
+        }
     }
 }

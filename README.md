@@ -1,16 +1,14 @@
 # Loam — diggable ground for Unity
 
-[![Version](https://img.shields.io/badge/version-0.2.1-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.5-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-214%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-360%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
-heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands,
-and goes back into the ground. A density grid with materials, meshed smooth, edited by a few operations and kept in
-motion by Burst jobs.
-
-![Two blasts and a trench in the demo hill](Documentation~/images/quarry.png)
+heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
+the ground as it is drawn, and goes back into it. A density grid with materials, meshed smooth, edited by a few
+operations and kept in motion by Burst jobs.
 
 ## Contents
 
@@ -37,11 +35,21 @@ motion by Burst jobs.
 - **Soil that moves.** Granular materials slump when undercut beyond the height they can hold and slide until they
   rest at their angle of repose. Rock keeps any shape; broken rock settles as rubble. Cells sleep until something next
   to them changes.
-- **Grains and lumps.** Moving ground becomes particles that collide with the grid, roll, pile up and return to it.
+- **Grains and lumps.** Moving ground becomes particles that roll, pile up and return to the grid.
   Optionally, part of the thrown ground flies as lumps — single bodies carrying several grains' worth — that break
   apart on hard landings. A lump costs one particle until it breaks.
+- **On the ground you see.** Grains collide with the very triangles the mesher draws — the ones the collider is cooked
+  from — not with the density under them: no clod hovers over the drawn ground or sinks into it.
+- **Heaps go in bottom-up.** A poured heap turns into ground from its foot up, each clod flattening into the ground
+  rising under it: no shaking, no clods left hanging, no ground jumping under the heap.
 - **Smooth settling.** A landed clod sinks and flattens into the ground in one continuous motion, however the ground
-  under it changes; it follows the host's drawn surface at a bounded rate, so mesh rebuilds never make it jitter.
+  under it changes; mesh rebuilds never make it jitter.
+- **Things that are not ground.** Solid boxes — a conveyor belt, a crate — that grains land on, roll off, are carried
+  by and squeezed out from under; the ground never grows into one. A character's capsule they rest on and roll off.
+- **Where the ground is.** The signed distance to the drawn surface, its nearest point and its normal, for anything a
+  host moves (a find, a prop), right on either side of a ridge or a pit.
+- **A clean surface.** No face turned into the ground, no specks blinking round a crater, no slit to see through —
+  checked by rays from every side.
 - **Rest stays rest.** Ground that has settled does not move when woken again.
 - **Save and restore.** The whole state — grid, soil activity, every grain in flight — round-trips as bytes. What lay
   still stays still; what was moving carries on from the same moment.
@@ -78,7 +86,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.2.1
+https://github.com/DmitriyBagrov92/loam.git#v0.3.5
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -86,12 +94,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.2.1"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.3.5"
   }
 }
 ```
 
-Pin a tag (`#v0.2.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.3.5`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -200,10 +208,27 @@ stays on every piece a lump breaks into and while a grain goes into the ground, 
 
 ### Going into the ground
 
-A grain that comes to rest lands, flattens and is absorbed. If your game draws its own surface (smoothed or eased
-meshes), tell each settling grain where that surface is by setting `SoilParticle.To`, `Normal` and `FlagHasTo`. Loam
-follows those values at bounded rates — slowly up and sideways, quickly down — so a clod never jitters when the mesh
-under it is rebuilt, and never hangs over ground that has sunk.
+A grain that comes to rest lands, flattens and is absorbed. It lands on the ground as the mesher draws it: `SurfaceNetsJob`
+writes each cell's vertex and the edges it draws faces across into `VoxelGrid.NativeVertex`, and the solver collides with
+those very triangles (the density stands for the ground only where nothing is drawn yet). A sleeping grain checks every
+step that something holds it up; what lies on a grain going into the ground comes down with it, so a heap goes in from
+the bottom up. If your game draws its own surface (smoothed or eased meshes), tell each settling grain where that surface
+is by setting `SoilParticle.To`, `Normal` and `FlagHasTo`. Loam follows those values at bounded rates — slowly up and
+sideways, quickly down — so a clod never jitters when the mesh under it is rebuilt, and never hangs over ground that has
+sunk.
+
+### Boxes and bodies
+
+`VoxelGrid.SetSolids` takes up to 64 `SolidBox`es: things lying in the field that are not ground. Grains land on a box,
+lie there, roll off its edges and never fall through it; a box let down onto clods squeezes them out to its sides; a box
+whose top moves (`SolidBox.Surface`) carries what lies on it, like a running belt. The ground never rises into a box: each
+column under one has a ceiling the deposits and the creep respect, and a clod with no room for its ground stays a clod
+until the box goes; the ground it held back then slides. `GranularSolver.CapsuleA`, `CapsuleB` and `CapsuleRadius` make
+a character's body one more thing to rest on and roll off; only what it walks into is shoved aside.
+
+`GranularSolver.NearestSurface` (and `NearestSurfaces`, many points in one Burst job) tells anything a host moves where
+the drawn ground is: the signed distance, the nearest point and the way out — a find the ground grew over is put back
+on top of it that way.
 
 ### Saving and restoring
 
@@ -234,14 +259,15 @@ directional light and a camera.
 
 | Type | Purpose |
 |---|---|
-| `VoxelGrid` | Cells: density, material, flags, liquid bytes; managed arrays with native views for jobs. |
+| `VoxelGrid` | Cells: density, material, flags, liquid bytes; managed arrays with native views for jobs; the drawn vertices (`NativeVertex`), a column's level (`ColumnLevel`), solid boxes (`SetSolids`). |
 | `GroundPalette`, `GroundMaterial` | Material definitions: hardness, colour, granular, angle of repose, cohesion. |
 | `SurfaceNetsJob`, `SurfaceNetsMesher` | Chunk meshing (Burst into `Mesh.MeshData`, and a managed twin), with material weights and looseness per vertex. |
 | `SurfaceRelax`, `TerrainSurface`, `TerrainDetail`, `TerrainEase` | Surface smoothing, height queries, fine relief, eased rebuilds. |
-| `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `SetStable`. |
-| `SoilSimulation` | Slumping and sliding; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
-| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `Capture`/`Restore`. |
-| `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`. |
+| `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `DepositAtRepose`, `SetStable`. |
+| `SoilSimulation` | Slumping and sliding; ground under lying grains held; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
+| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
+| `SolidBox` | A box in the field that is not ground: grains land on it, ride its moving top, are squeezed out from under it. |
+| `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`, `DepositsAtRepose`, `GrainsHoldGround`. |
 | `IslandFinder` | Ground cut off from the rest after an edit; crust standing free cracked off (`Cracked`). |
 | `FreshCuts`, `CrackPattern`, `SoftMask`, `TurfCover`, `TerrainProjection`, `GroundFlags` | Building blocks for a game's look. |
 | `GroundView` + `Loam/Ground` | Chunk meshes, colliders and a plain lit shader. |
@@ -249,18 +275,28 @@ directional light and a camera.
 
 ## Performance
 
-One step of the grain solver, measured in the Editor (Burst, safety checks on; a built Player is faster), on the same
-amount of thrown ground:
+0.3.5 against 0.3.4, both in one run on the same machine (in the Editor: Burst, safety checks off; medians of 5 rounds,
+7 for a game's frames, 15 for smoothing and meshing; a built Player is faster):
 
-| Ground thrown | 0.1.0 | 0.2.1 | 0.2.1 with lumps |
+| Work | 0.3.4 | 0.3.5 | |
 |---|---:|---:|---:|
-| 8,000 grains' worth, in flight | 1.9 ms | 1.0 ms | 0.6 ms |
-| 16,000, in flight | 3.4 ms | 1.8 ms | 1.1 ms |
-| 32,000, in flight | 6.7 ms | 3.2 ms | 1.8 ms |
-| 16,000, settling heap | 3.0 ms | 1.6 ms | 1.7 ms |
+| A solver step, 8,000 grains' worth in flight | 0.55 ms | 0.45 ms | ×0.82 |
+| A solver step, 16,000 in flight | 0.94 ms | 0.79 ms | ×0.84 |
+| A solver step, 32,000 in flight | 1.64 ms | 1.37 ms | ×0.83 |
+| A solver step, 16,000 settling | 1.64 ms | 1.44 ms | ×0.88 |
+| A big blast's ejecta made into lumps (24 bursts of 1,500) | 272 ms | 2.7 ms | ×0.01 |
+| A blast in live ground, 4 s of steps | 127 ms | 103 ms | ×0.81 |
+| — its worst step | 1.05 ms | 0.84 ms | ×0.80 |
+| Smoothing a 96×48×96 field (108 chunks): a rough meadow | 5.6 ms | 3.7 ms | ×0.66 |
+| Smoothing it: two blasts' craters | 5.9 ms | 4.1 ms | ×0.70 |
+| Meshing it with detail: a rough meadow | 7.6 ms | 5.8 ms | ×0.77 |
+| Meshing it with detail: two blasts' craters | 7.9 ms | 6.2 ms | ×0.78 |
+| A game's frames after a blast on drawn ground (the step, then the changed chunks meshed again), 4 s | 218 ms | 223 ms | ×1.02 |
+| — its worst frame | 1.43 ms | 1.41 ms | ×0.99 |
 
-With lumps, the same ground is about half as many particles in the air. The soil tick takes 23–40 % less time than in
-0.1.0 for the same work.
+On drawn ground 0.3.5's grains touch the surface as it is drawn, not the density: the step alone costs more there (×1.18
+over the blast), the faster smoothing and meshing pay for it, and a game's frame costs what it did — the two versions'
+ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Limitations
 
@@ -271,12 +307,17 @@ With lumps, the same ground is about half as many particles in the air. The soil
 - A lump is at most 0.44 of a cell across. Lumps too large for the neighbour search skip grain–grain contacts until
   they land and break.
 - A saved state fits a grid of the same size and a pool with room for the saved grains.
+- Ground broken at the scale of its cells — a blast in a heap's flank, crumbs on a crater's floor — can still draw a stray
+  face the wrong way: about one ray in 800 000 meets a face from behind, all at a grazing angle (30° or less to the
+  ground; 0.3.4: one in 6 000, a third of them steeper than 45°).
+- Grains touch the drawn ground once a chunk is drawn with `SurfaceNetsJob`; until then (or drawn by a host's own mesher)
+  they fall back on the density, which lies a few centimetres off the drawn surface on lumpy ground.
 - The edge strip of the grid is not simulated: ground that slides into it leaves the field (counted in
   `SoilSimulation.SpilledUnits`).
 
 ## Testing
 
-222 EditMode tests in `Tests/Editor`, covering:
+360 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -293,6 +334,16 @@ With lumps, the same ground is about half as many particles in the air. The soil
   rim (straight and slanting), posts crack off and come down.
 - **Saving** (`SaveRestoreTests`) — restore at rest moves nothing; restore mid-motion carries on with all the ground;
   pending cracks keep their timing; corrupt or mismatched states are refused without side effects.
+- **Heaps** (`HeapGroundTests`) — a heap poured on flat ground, a slope and into a pit, watched frame by frame as it is
+  drawn: the drawn ground never steps back more than a little, the clods lying on it do not shake, none hangs in the air.
+- **The drawn ground** (`DrawnGroundTests`) — clods lie on the ground as it is drawn; the nearest drawn surface and its
+  side for any point, over folds, specks and past the field's sides.
+- **Faces** (`FoldedFaceTests`) — rays falling on craters, heaps and crusts meet every face from the front; flat ground on
+  a layer of grid corners seen slanting from every side shows no slit; small bumps seen from low show no gap under
+  their lips; the relief keeps each vertex in its cell.
+- **Boxes and bodies** (`SolidBoxTests`, `CapsuleGrainTests`) — grains land on a box, ride its moving top, are squeezed
+  out from under it, never fall through; the ground never rises into a box, and the ground a box held back slides when
+  the box is taken away, moved off or lifted; a heap poured against a capsule rests on it.
 
 Run them from the Test Runner with the package embedded (see below).
 

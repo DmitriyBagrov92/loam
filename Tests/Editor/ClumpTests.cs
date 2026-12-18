@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Unity.Mathematics;
@@ -11,6 +12,17 @@ namespace Loam.Tests
     /// </summary>
     public class ClumpTests
     {
+        /// <summary>Two byte arrays alike (NUnit's CollectionAssert boxes every byte: a whole state took seconds to compare).</summary>
+        private static void Same(byte[] expected, byte[] actual, string message = "")
+        {
+            Assert.IsNotNull(actual, message);
+            if (expected.AsSpan().SequenceEqual(actual)) return;
+            var at = 0;
+            var n = Math.Min(expected.Length, actual.Length);
+            while (at < n && expected[at] == actual[at]) at++;
+            Assert.Fail($"{message} — {actual.Length} bytes where {expected.Length} were expected; the first that differs is at {at}");
+        }
+
         private const byte Soil = 0, Clay = 1, Rock = 2;
         private const int N = 32;
         private const float Cell = 0.5f;
@@ -412,7 +424,7 @@ namespace Loam.Tests
                 Assert.IsTrue(math.all(math.isfinite(p.Position)) && math.all(math.isfinite(p.Velocity)), $"grain {i} is still at a place that is a number, moving at a speed that is one");
             }
 
-            CollectionAssert.AreEqual(before, _grains.Capture(), "not a grain has changed");
+            Same(before, _grains.Capture(), "not a grain has changed");
             Assert.AreEqual(0, _grains.Deposits.Length, "and nothing was handed to the ground");
             // …and they fly on when time goes on.
             Run(0.2f);
@@ -494,9 +506,15 @@ namespace Loam.Tests
             Lump(new Vector3(8f, Floor + 0.2f, 8f), 3, Vector3.zero);
             Run(0.3f);
             Assert.AreEqual(1, _grains.Count, "it landed softly and is whole");
-            _grains.CapsuleA = new float3(8f, Floor + 0.3f, 8f);
-            _grains.CapsuleB = new float3(8f, Floor + 1.5f, 8f);
             _grains.CapsuleRadius = 0.4f;
+            for (var f = 0; f < 60 && _grains.Count == 1; f++) // walking into it at 1.5 m/s from 1.5 m off
+            {
+                var x = 6.5f + 1.5f * f / 60f;
+                _grains.CapsuleA = new float3(x, Floor + 0.4f, 8f);
+                _grains.CapsuleB = new float3(x, Floor + 1.5f, 8f);
+                Run(1f / 60f);
+            }
+
             Run(0.1f);
             Assert.AreEqual(3, _grains.Count, "the body pushed it apart into its grains");
             Assert.AreEqual(3 * Units, UnitsInGrains());
@@ -560,7 +578,7 @@ namespace Loam.Tests
             Assert.AreEqual(_grains.ClumpCount, other.ClumpCount, "the lumps are known as soon as they are restored");
             Assert.AreEqual(_grains.ClumpedGrains, other.ClumpedGrains);
             AssertSameGrains(_grains, other, "right after restoring");
-            CollectionAssert.AreEqual(state, other.Capture(), "what was restored saves as the very same bytes");
+            Same(state, other.Capture(), "what was restored saves as the very same bytes");
             for (var f = 0; f < 30; f++)
             {
                 _grains.Step(1f / 60f, default, false);
@@ -623,7 +641,7 @@ namespace Loam.Tests
             foreach (var (what, bytes) in cases)
             {
                 Assert.IsFalse(other.Restore(bytes), what + " is refused");
-                CollectionAssert.AreEqual(own, other.Capture(), what + ": the grains it had are untouched");
+                Same(own, other.Capture(), what + ": the grains it had are untouched");
             }
 
             // A pool too small for the saved grains refuses them too.
@@ -634,7 +652,7 @@ namespace Loam.Tests
             // …and the good state is still good, twice over.
             Assert.IsTrue(other.Restore(good));
             Assert.IsTrue(other.Restore(good));
-            CollectionAssert.AreEqual(good, other.Capture());
+            Same(good, other.Capture());
         }
 
         private static int GrainBytes() => Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<SoilParticle>();

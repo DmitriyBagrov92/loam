@@ -11,6 +11,17 @@ namespace Loam.Tests
     /// </summary>
     public class SaveRestoreTests
     {
+        /// <summary>Two byte arrays alike (NUnit's CollectionAssert boxes every byte: a whole state took seconds to compare).</summary>
+        private static void Same(byte[] expected, byte[] actual, string message = "")
+        {
+            Assert.IsNotNull(actual, message);
+            if (expected.AsSpan().SequenceEqual(actual)) return;
+            var at = 0;
+            var n = Math.Min(expected.Length, actual.Length);
+            while (at < n && expected[at] == actual[at]) at++;
+            Assert.Fail($"{message} — {actual.Length} bytes where {expected.Length} were expected; the first that differs is at {at}");
+        }
+
         private const byte Soil = 0, Clay = 1, Rock = 2;
         private const int N = 32, H = 28;
         private const float Cell = 0.5f;
@@ -141,13 +152,13 @@ namespace Loam.Tests
             Assert.Greater(ground.MovedCells, 500, "(a ground that has moved a lot)");
             var state = ground.Capture();
             var twin = Twin(ground, state);
-            CollectionAssert.AreEqual(ground.Grid.Density, twin.Grid.Density);
+            Same(ground.Grid.Density, twin.Grid.Density);
             Assert.IsFalse(twin.Moving, "nothing is awake after restoring");
             twin.MovedCells = twin.EmittedUnits = 0;
             for (var t = 0f; t < 60f; t += 1f / 30f) twin.Step(1f / 30f);
             Assert.AreEqual(0, twin.MovedCells, "not a cell moved in a minute");
             Assert.AreEqual(0, twin.EmittedUnits, "and no ground left the grid as grains");
-            CollectionAssert.AreEqual(ground.Grid.Density, twin.Grid.Density, "the ground is what was saved");
+            Same(ground.Grid.Density, twin.Grid.Density, "the ground is what was saved");
             // …and it is truly at rest, not merely asleep: every cell woken again, nothing moves.
             twin.Soil.ActivateRegion(Lo, Hi(twin.Grid));
             for (var t = 0f; t < 20f; t += 1f / 30f) twin.Step(1f / 30f);
@@ -162,12 +173,12 @@ namespace Loam.Tests
             for (var t = 0f; t < 1.2f; t += 1f / 30f) ground.Step(1f / 30f);
             Assert.IsTrue(ground.Moving);
             var state = ground.Capture();
-            CollectionAssert.AreEqual(state, ground.Capture(), "taking the state does not change it");
+            Same(state, ground.Capture(), "taking the state does not change it");
             var twin = Twin(ground, state);
-            CollectionAssert.AreEqual(state, twin.Capture(), "what was restored saves as the very same bytes");
+            Same(state, twin.Capture(), "what was restored saves as the very same bytes");
             Assert.IsTrue(twin.Restore(state));
             Assert.IsTrue(twin.Restore(state));
-            CollectionAssert.AreEqual(state, twin.Capture(), "and again after being restored twice more");
+            Same(state, twin.Capture(), "and again after being restored twice more");
         }
 
         // ------------------------------------------------------------------ what was moving goes on
@@ -228,7 +239,7 @@ namespace Loam.Tests
             simA.ActivateRegion(Lo, Hi(a.Grid));
             var t = 0f;
             for (var k = 0; k < 5; k++, t += 0.05f) simA.Step(t); // 0.25 s: cracked, still waiting
-            CollectionAssert.AreEqual(untouched, a.Grid.Density, "nothing has given way yet at the moment of saving");
+            Same(untouched, a.Grid.Density, "nothing has given way yet at the moment of saving");
             Assert.Greater(simA.ActiveCount, 0);
             var state = simA.Capture(t);
             using var simB = new SoilSimulation(b.Grid, Palette());
@@ -248,7 +259,7 @@ namespace Loam.Tests
             Assert.GreaterOrEqual(firstA, 0, "the ledge gave way");
             Assert.AreEqual(firstA, firstB, "the restored ledge gave way on the same tick: its wait was not started anew");
             Assert.Less(firstA, 12, "(within the wait it had left, well before a new wait would have ended)");
-            CollectionAssert.AreEqual(a.Grid.Density, b.Grid.Density, "and both came to rest as the same ground");
+            Same(a.Grid.Density, b.Grid.Density, "and both came to rest as the same ground");
         }
 
         [Test]
@@ -293,8 +304,8 @@ namespace Loam.Tests
             }
 
             Assert.AreEqual(0, simA.ActiveCount, "it came to rest");
-            CollectionAssert.AreEqual(a.Grid.Density, b.Grid.Density, "the restored run ended as the very same ground");
-            CollectionAssert.AreEqual(a.Grid.Loose, b.Grid.Loose);
+            Same(a.Grid.Density, b.Grid.Density, "the restored run ended as the very same ground");
+            Same(a.Grid.Loose, b.Grid.Loose);
         }
 
         // ------------------------------------------------------------------ what is not a state
@@ -344,18 +355,18 @@ namespace Loam.Tests
             foreach (var (what, bytes) in cases)
             {
                 Assert.IsFalse(ground.Restore(bytes), what + " is refused");
-                CollectionAssert.AreEqual(own, ground.Capture(), what + ": grid, soil and grains are as they were");
+                Same(own, ground.Capture(), what + ": grid, soil and grains are as they were");
             }
 
             // A ground of another size refuses a good state too.
             var other = Empty(N, H + 4, N);
             var before = other.Capture();
             Assert.IsFalse(other.Restore(good));
-            CollectionAssert.AreEqual(before, other.Capture());
+            Same(before, other.Capture());
             // After all the refusals the ground still runs, and still takes a good state.
             Assert.DoesNotThrow(() => ground.Step(1f / 30f));
             Assert.IsTrue(ground.Restore(good));
-            CollectionAssert.AreEqual(good, ground.Capture());
+            Same(good, ground.Capture());
         }
 
         [Test]
@@ -369,7 +380,7 @@ namespace Loam.Tests
             Fill(small.Grid, 0, N - 1, 0, 5, 0, N - 1, Soil);
             var own = small.Capture();
             Assert.IsFalse(small.Restore(good), "there is no room for the saved grains");
-            CollectionAssert.AreEqual(own, small.Capture(), "so nothing of the state is taken — not the grid either");
+            Same(own, small.Capture(), "so nothing of the state is taken — not the grid either");
         }
 
         // ------------------------------------------------------------------ the way it was done before

@@ -93,7 +93,7 @@ namespace Loam.Tests
             {
                 HistoryAround = around, HistorySlots = slots, HistoryWhich = _history.Which, HistoryFrom = _history.From, HistoryTo = _history.To,
                 HistoryFromLook = _history.FromLook, HistoryToLook = _history.ToLook, Now = now,
-                Density = _g.NativeDensity, Material = _g.NativeMaterial, Loose = _g.NativeLoose, Detail = 1f, MaterialColors = _colors,
+                Vertex = _g.NativeVertex, Density = _g.NativeDensity, Material = _g.NativeMaterial, Loose = _g.NativeLoose, Detail = 1f, MaterialColors = _colors,
                 ChunkOrigins = origins, SizeX = Size, SizeY = Size, SizeZ = Size, ChunkSize = Chunk, VoxelSize = _g.VoxelSize, Output = data,
                 IndexCounts = counts, Bounds = bounds,
             }.Schedule(n, 1).Complete();

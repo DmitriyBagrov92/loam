@@ -104,21 +104,24 @@ namespace Loam.Tests
         }
 
         [Test]
-        public void Grains_ConserveMass_AndAreAbsorbedWithinSixSeconds()
+        public void Grains_ConserveMass_AndAreAbsorbedWithinEightSeconds()
         {
+            // 30 cells of soil (3.75 m³) in one heap. It goes into the ground from the bottom up — each clod after the one
+            // under it (0.3.5; before, all at once, the heap's top layers sank into a heap that was already ground) — so the
+            // last of it goes ~6.6 s after it was poured.
             var start = GridMass();
             const int units = 30 * 255;
             var left = _solver.EmitVolume(new Vector3(8f, 4f, 8f), new Vector3(0.75f, 0.75f, 0.75f), Vector3.zero, 0.3f, Soil, units, 0, 0);
             Assert.AreEqual(0, left);
             Assert.Greater(_solver.Count, 500, "a standard grain carries ~8 units");
             var t = 0f;
-            for (; t < 6f && _solver.Count > 0; t += Dt)
+            for (; t < 8f && _solver.Count > 0; t += Dt)
             {
                 Step();
                 Assert.AreEqual(start + units, GridMass() + FlyingUnits(), $"mass at t={t:F2}");
             }
 
-            Assert.AreEqual(0, _solver.Count, "all grains absorbed within 6 s: " + Describe());
+            Assert.AreEqual(0, _solver.Count, "all grains absorbed within 8 s: " + Describe());
             Assert.AreEqual(start + units, GridMass());
         }
 
@@ -315,11 +318,14 @@ namespace Loam.Tests
         {
             _solver.EmitVolume(new Vector3(8f, 3f, 8f), new Vector3(0.5f, 0.4f, 0.5f), Vector3.zero, 0.3f, Soil, 10 * 255, 0, 0);
             for (var t = 0f; t < 0.8f; t += Dt) Step();
-            _solver.AbsorbWithin(new Vector3(8f, FloorTop, 8f), 0.6f);
+            var scoop = new float3(8f, FloorTop, 8f);
+            _solver.AbsorbWithin(scoop, 0.6f);
             ApplyDeposits();
             _solver.Step(Dt, float3.zero, false);
             ApplyDeposits();
-            for (var i = 0; i < _solver.Count; i++) Assert.AreNotEqual(GranularSolver.Settle, _solver.Particles[i].Kind, "a scooped grain is gone, not settling");
+            // (Those it left beside it may go into the ground the scooped ones gave back: it grew into them where they lay.)
+            for (var i = 0; i < _solver.Count; i++)
+                Assert.Greater(math.distance(_solver.Particles[i].Position, scoop), 0.58f, "a scooped grain is gone, not settling");
             _solver.AbsorbAll();
             ApplyDeposits();
             Assert.AreEqual(0, _solver.Count, "a flush leaves no grains at all");

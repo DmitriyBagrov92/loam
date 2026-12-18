@@ -6,16 +6,28 @@ namespace Loam
     /// <summary>
     /// Where the terrain mesh puts the vertex of a surface cell — the same arithmetic as <see cref="SurfaceNetsJob"/> and
     /// <see cref="SurfaceNetsMesher"/> (relaxed Surface Nets position, then the small relief of <see cref="TerrainDetail"/>
-    /// along the cell's normal). The liquid uses it to stand on exactly the ground that is drawn
+    /// along the cell's normal, kept in the cell). The liquid uses it to stand on exactly the ground that is drawn
     /// (<see cref="LiquidGroundJob"/>); a test holds the two to the mesher's output.
     /// </summary>
     public static class TerrainSurface
     {
         /// <summary>
         /// Vertex of the dual cell <paramref name="c"/> (its corners are the voxels c … c + 1) in grid units (voxels), given its
-        /// relaxed offset from <see cref="SurfaceRelax.Vertices"/>.
+        /// relaxed offset and its w from <see cref="SurfaceRelax.Vertices"/>.
         /// </summary>
         public static float3 Vertex(NativeArray<byte> density, NativeArray<byte> loose, int sizeX, int sizeY, int sizeZ, int3 c,
+            float4 relaxed, float detail) =>
+            SurfaceRelax.Hold(Detailed(density, loose, sizeX, sizeY, sizeZ, c, relaxed.xyz, detail), c, relaxed.w);
+
+        /// <summary>
+        /// Vertex of the dual cell <paramref name="c"/> given only its relaxed offset: thin ground's vertices are not held on
+        /// their sides as the meshers hold them (<see cref="SurfaceRelax.Hold"/>) — pass the relaxed float4 instead.
+        /// </summary>
+        [System.Obsolete("Pass the relaxed float4 from SurfaceRelax.Vertices: its w holds thin ground's vertices on their sides, as the meshers do.")]
+        public static float3 Vertex(NativeArray<byte> density, NativeArray<byte> loose, int sizeX, int sizeY, int sizeZ, int3 c,
+            float3 relaxed, float detail) => Detailed(density, loose, sizeX, sizeY, sizeZ, c, relaxed, detail);
+
+        private static float3 Detailed(NativeArray<byte> density, NativeArray<byte> loose, int sizeX, int sizeY, int sizeZ, int3 c,
             float3 relaxed, float detail)
         {
             var p = new float3(c) + relaxed;
@@ -58,7 +70,7 @@ namespace Loam
                 if ((loose[ci] & GroundFlags.Loose) != 0) looseW += w;
             }
 
-            TerrainDetail.Apply(ref p, ref n, detail * TerrainDetail.Amplitude(looseW / math.max(total, 1e-3f)));
+            TerrainDetail.ApplyInCell(ref p, ref n, detail * TerrainDetail.Amplitude(looseW / math.max(total, 1e-3f)), c);
             return p;
         }
 
@@ -77,6 +89,23 @@ namespace Loam
         /// </summary>
         public static bool Over(float3 a, float3 b, float3 c, float3 d, float x, float z, out float h) =>
             InTriangle(a, b, c, x, z, out h) || InTriangle(a, c, d, x, z, out h);
+
+        /// <summary>
+        /// Height (voxels) of the mesh quad a, b, c, d over the point, cut as the meshers cut it (<paramref name="cut"/>:
+        /// <see cref="VoxelGrid.QuadCut"/> of the quad's kept vertices — triangles a-b-d and b-c-d where a-c is folded).
+        /// </summary>
+        public static bool Over(float3 a, float3 b, float3 c, float3 d, int cut, float x, float z, out float h) =>
+            (cut & VoxelGrid.QuadOtherDiagonal) != 0
+                ? InTriangle(a, b, d, x, z, out h) || InTriangle(b, c, d, x, z, out h)
+                : InTriangle(a, b, c, x, z, out h) || InTriangle(a, c, d, x, z, out h);
+
+        /// <summary>
+        /// How the meshers cut the quad of the cells <paramref name="ca"/> … <paramref name="cd"/> (vertices a … d, voxels)
+        /// round an edge along <paramref name="axis"/>: <see cref="VoxelGrid.QuadCut"/> of their kept vertices.
+        /// </summary>
+        public static int Cut(float3 a, float3 b, float3 c, float3 d, int3 ca, int3 cb, int3 cc, int3 cd, int axis) =>
+            VoxelGrid.QuadCut(VoxelGrid.KeptVertex(a, ca.x, ca.y, ca.z), VoxelGrid.KeptVertex(b, cb.x, cb.y, cb.z),
+                VoxelGrid.KeptVertex(c, cc.x, cc.y, cc.z), VoxelGrid.KeptVertex(d, cd.x, cd.y, cd.z), axis, cc, out _);
 
         public static bool InTriangle(float3 a, float3 b, float3 c, float x, float z, out float h)
         {

@@ -145,7 +145,7 @@ namespace Loam
             new SurfaceNetsJob
             {
                 HistoryAround = around, HistorySlots = slots, HistoryWhich = _history.Which, HistoryFrom = _history.From, HistoryTo = _history.To,
-                HistoryFromLook = _history.FromLook, HistoryToLook = _history.ToLook, Now = 0f,
+                HistoryFromLook = _history.FromLook, HistoryToLook = _history.ToLook, Now = 0f, Vertex = _grid.NativeVertex,
                 Density = _grid.NativeDensity, Material = _grid.NativeMaterial, Loose = _grid.NativeLoose, Detail = Detail,
                 MaterialColors = _colours, ChunkOrigins = origins,
                 SizeX = _grid.SizeX, SizeY = _grid.SizeY, SizeZ = _grid.SizeZ, ChunkSize = size, VoxelSize = _grid.VoxelSize,

@@ -40,6 +40,8 @@ namespace Loam
             _count[0]++;
         }
 
+        public bool Contains(int cell) => (_bits[cell >> 6] & (1UL << (cell & 63))) != 0;
+
         public void Clear()
         {
             UnsafeUtility.MemClear(_bits.GetUnsafePtr(), (long)_bits.Length * sizeof(ulong));
@@ -128,6 +130,7 @@ namespace Loam
             _g = grid;
             _active = new CellSet(grid.Length, Allocator.Persistent);
             _work = new CellSet(grid.Length, Allocator.Persistent);
+            _held = new CellSet(grid.Length, Allocator.Persistent);
             _pending = new NativeParallelHashMap<int, float>(1024, Allocator.Persistent);
             _changed = new NativeList<int>(1 << 14, Allocator.Persistent);
             _events = new NativeList<SoilEvent>(256, Allocator.Persistent);
@@ -150,7 +153,20 @@ namespace Loam
         public Vector2 ProtectCenter { get; set; }
         public float ProtectRadius { get; set; }
 
-        public int ActiveCount => _active.Count;
+        /// <summary>
+        /// How many cells the next <see cref="Step"/> looks at — the ground round the columns a solid box let go of since
+        /// the last step among them (<see cref="VoxelGrid.SetSolids"/>: woken as this is read). A host steps the soil while
+        /// this is above 0. (They were woken only inside a step: a host that skipped the step while no cell was awake never
+        /// woke them, and the ground a belt had held back stood as a wall after the belt went.)
+        /// </summary>
+        public int ActiveCount
+        {
+            get
+            {
+                WakeFreed();
+                return _active.Count;
+            }
+        }
 
         /// <summary>
         /// Density units that have slid out of the field over its edge since this simulation was made (the edge strip is
@@ -165,6 +181,28 @@ namespace Loam
         public int ParticleBudget { get; set; }
         /// <summary>Smallest transfer that becomes grains (smaller ones stay cellular).</summary>
         public int MinEmitUnits { get; set; } = 40;
+
+        /// <summary>The columns a solid box let go of, taken from the grid (<see cref="WakeFreed"/>).</summary>
+        private readonly System.Collections.Generic.List<int> _freed = new System.Collections.Generic.List<int>();
+
+        /// <summary>
+        /// The columns a solid box no longer holds down (it moved or went: <see cref="VoxelGrid.SetSolids"/>) are looked at
+        /// again, round their ground's top: ground it held back may slide now.
+        /// </summary>
+        private void WakeFreed()
+        {
+            _g.TakeFreed(_freed);
+            for (var k = 0; k < _freed.Count; k++)
+            {
+                var x = _freed[k] % _g.SizeX;
+                var z = _freed[k] / _g.SizeX;
+                var top = _g.SizeY - 2;
+                while (top > 1 && _g.Density[_g.Index(x, top, z)] < VoxelGrid.Iso) top--;
+                ActivateRegion(new Vector3Int(x - 1, top - 1, z - 1), new Vector3Int(x + 1, top + 2, z + 1));
+            }
+
+            _freed.Clear();
+        }
 
         /// <summary>Wakes every non-empty cell in the inclusive, clamped region.</summary>
         public void ActivateRegion(Vector3Int min, Vector3Int max)
@@ -184,6 +222,30 @@ namespace Loam
         public void Activate(int index)
         {
             if (_g.Density[index] > 0) _active.Add(index);
+        }
+
+        /// <summary>Wakes each of these cells, as <see cref="Activate(int)"/> does (in Burst: a step's deposits touch a thousand).</summary>
+        public void Activate(NativeArray<int> cells)
+        {
+            if (cells.Length == 0) return;
+            new ActivateJob { Density = _g.NativeDensity, Active = _active, Cells = cells }.Run();
+        }
+
+        [BurstCompile]
+        private struct ActivateJob : IJob
+        {
+            [ReadOnly] public NativeArray<byte> Density;
+            public CellSet Active;
+            [ReadOnly] public NativeArray<int> Cells;
+
+            public void Execute()
+            {
+                for (var k = 0; k < Cells.Length; k++)
+                {
+                    var i = Cells[k];
+                    if (Density[i] > 0) Active.Add(i);
+                }
+            }
         }
 
         /// <summary>
@@ -317,15 +379,29 @@ namespace Loam
             }
         }
 
+        private CellSet _held;
+
         /// <summary>One tick at <paramref name="time"/> seconds. Results in <see cref="Changed"/>, <see cref="Events"/>.</summary>
-        public void Step(float time)
+        public void Step(float time) => Step(time, null);
+
+        /// <summary>
+        /// One tick at <paramref name="time"/> seconds, with the grains of <paramref name="grains"/> lying on the ground:
+        /// loose ground a grain lies on does not slide at its angle of repose — the weight on it holds it (as the ground
+        /// under a heap is held by the heap). The ground a heap hands back from its bottom then stays where it was handed
+        /// over, under the grains still lying on it; slid about at every hand-over, it heaved the heap's grains up and let
+        /// them drop several times a second. Once the grains are gone it slides as it must.
+        /// </summary>
+        public void Step(float time, GranularSolver grains)
         {
             _changed.Clear();
             _events.Clear();
             _emits.Clear();
+            WakeFreed();
             if (_active.IsEmpty) return;
             _budget[0] = ParticleBudget;
             _tick++;
+            _held.Clear();
+            var held = grains != null && grains.MarkLying(_held);
             new SoilStepJob
             {
                 Density = _g.NativeDensity,
@@ -351,6 +427,10 @@ namespace Loam
                 Tick = _tick,
                 ProtectCenter = new float2(ProtectCenter.x, ProtectCenter.y),
                 ProtectRadiusSq = ProtectRadius * ProtectRadius,
+                Held = _held,
+                AnyHeld = held,
+                Ceiling = _g.NativeCeiling,
+                HasCeiling = _g.HasCeiling,
             }.Run();
         }
 
@@ -359,6 +439,7 @@ namespace Loam
             if (_active.IsCreated) _active.Dispose();
             if (_pending.IsCreated) _pending.Dispose();
             if (_work.IsCreated) _work.Dispose();
+            if (_held.IsCreated) _held.Dispose();
             if (_spilled.IsCreated) _spilled.Dispose();
             if (_changed.IsCreated) _changed.Dispose();
             if (_events.IsCreated) _events.Dispose();
@@ -390,12 +471,24 @@ namespace Loam
             public uint Tick;
             public float2 ProtectCenter;
             public float ProtectRadiusSq;
+            /// <summary>Cells grains lie on (<see cref="GranularSolver.MarkLying"/>): they do not slide while held.</summary>
+            public CellSet Held;
+            public bool AnyHeld;
+            /// <summary><see cref="VoxelGrid.NativeCeiling"/>: no column creeps up into a solid box.</summary>
+            [ReadOnly] public NativeArray<float> Ceiling;
+            public bool HasCeiling;
 
             private const int Iso = VoxelGrid.Iso;
             private const int Margin = VoxelEditor.EdgeMargin;
             private const int MaxEvents = 96;
             /// <summary>The most a cellular slide moves in one tick (density units; 255 = a 0.5 m cell, so 2 cm).</summary>
             private const int CreepUnits = 10;
+
+            /// <summary>
+            /// How much steeper than its angle a slope must stand before it creeps (cells of rise): ground laid at its angle
+            /// rounds to a unit, and must never be taken back for that.
+            /// </summary>
+            private const float Slack = 4f / 255f;
             /// <summary>The smallest slide that leaves the grid as grains (density units to move in one tick).</summary>
             private const int SlumpUnits = 128;
             /// <summary>How many levels down the column beside it a surface cell looks for the ground it would slide onto.</summary>
@@ -514,11 +607,22 @@ namespace Loam
                 Pending.Remove(i);
 
                 // 2) Angle of repose: only surface cells (nothing on top) slide.
-                if (d < Iso) return;                                       // soft surface voxels never slide
+                if (d < Iso)
+                {
+                    // A soft surface cell never slides, but it is the top of the column under it (VoxelGrid.ColumnLevel):
+                    // ground that came into it may have made that column too steep — the cell under it looks again.
+                    if (Density[below] >= Iso && IsGranular(below)) Active.Add(below);
+                    return;
+                }
+
                 if (y + 1 < SizeY && Density[i + Stride] >= Iso) return;   // not the top of its column
+                // Grains lying on it hold it where it is, but for a real slump: it is looked at again every tick until they are gone.
+                var held = AnyHeld && (Held.Contains(i) || (y + 1 < SizeY && Held.Contains(i + Stride)));
                 var tan = Repose(i);
                 var threshold = math.max(tan, Cohesion[Material[i]] * ((Loose[i] & GroundFlags.Loose) != 0 ? 0 : 1));
-                var top = y + d / 255f;
+                // Heights by the one measure ground is laid by (VoxelGrid.ColumnLevel): with the soft layer on top.
+                var density = Density.AsReadOnlySpan();
+                var top = VoxelGrid.ColumnLevel(density, SizeX, SizeY, SizeZ, x, z, y, SlideReach);
                 var start = (int)(math.hash(new uint2((uint)i, Tick * 7919u)) & 3);
                 for (var k = 0; k < 4; k++)
                 {
@@ -531,30 +635,22 @@ namespace Loam
                     var n = (y * SizeZ + nz) * SizeX + nx;
                     if (Density[n] >= Iso && !IsGranular(n)) continue; // rigid wall beside us
 
-                    // Neighbour column height: scan down from our level to its first ground.
+                    // Where the ground goes: the neighbour's top ground cell under our level (a soft layer over it is open
+                    // space — it must not hide the real step below), or the cell over it if that one is full.
                     var target = -1;
-                    var height = 0f;
-                    var lowestAir = n;
                     var c = n;
                     for (var s = 0; s <= SlideReach && y - s >= 1; s++, c -= Stride)
                     {
-                        if (Density[c] < Iso)
-                        {
-                            // Air or a thin soft voxel: open space (a fuzz layer must not hide the real step below it).
-                            lowestAir = c;
-                            height = y - s - 1;
-                            continue;
-                        }
-
-                        height = (y - s) + Density[c] / 255f;
+                        if (Density[c] < Iso) continue;
                         target = Density[c] < 255 && IsGranular(c) ? c : c + Stride;
                         break;
                     }
 
                     if (target < 0) target = n; // deep drop: pour over the edge sideways; it falls from there
                     if (target == i || target < 0 || target >= Density.Length) continue;
+                    var height = VoxelGrid.ColumnLevel(density, SizeX, SizeY, SizeZ, nx, nz, y, SlideReach);
                     var diff = top - height;
-                    if (diff <= threshold) continue;
+                    if (diff <= threshold + Slack) continue;
                     var move = (int)math.min(d, math.ceil((diff - tan) * 0.5f * 255f));
                     // Only a real slump (a step of well over a cell and a half) tumbles as grains; slope touch-ups stay cellular
                     // and creep. (At half that, the mound a heap had just gone into was thrown back out as clods — the
@@ -586,14 +682,34 @@ namespace Loam
                         return;
                     }
 
+                    if (held)
+                    {
+                        Active.Add(i);
+                        return;
+                    }
+
                     // A slope touch-up creeps: a third of what is due each tick, never less than CreepUnits. (Half the excess
                     // at once moved a column by up to 15 cm in one tick — the ground under a heap going into it twitched;
                     // over a few ticks the same slide is smooth. A tower still comes down fast: its share is large.) Only
                     // where grains carry the big moves; the plain cellular soil (no grains) keeps its own pace.
                     if (Hybrid) move = math.min(move, math.max(CreepUnits, move / 3));
                     move = math.min(move, 255 - Density[target]);
+                    // A solid box over the column beside, or a cell from it (VoxelGrid.SetSolids): no ground creeps in above
+                    // its underside. (It crept in under a conveyor belt from the heap against its side.)
+                    if (HasCeiling)
+                    {
+                        var cap = Ceiling[nz * SizeX + nx];
+                        if (!math.isinf(cap)) move = math.min(move, (int)math.floor((cap - height) * 255f));
+                    }
+
                     if (move <= 0) continue;
-                    Move(i, target, (byte)move);
+                    // From the top down, as a slope sheds: the soft layer over the cell first, then the cell. (Taken from
+                    // the cell under a soft layer, the two stood both half full — and the drawn ground over such a pair
+                    // moves several times as far as the ground that went.)
+                    var above = i + Stride;
+                    var fromAbove = y + 1 < SizeY - 1 && Density[above] > 0 && IsGranular(above) ? math.min(move, (int)Density[above]) : 0;
+                    if (fromAbove > 0) Move(above, target, fromAbove);
+                    if (move > fromAbove) Move(i, target, move - fromAbove);
                     if (d >= Iso && move >= 96 && (math.hash(new uint2((uint)i, Tick)) & 3) == 0) Emit(x, y, z, 1, Material[target]);
                     WakeAround(i, x, y, z);
                     WakeAround(target, nx, target / Stride, nz); // what it landed on, under and round it, changed too

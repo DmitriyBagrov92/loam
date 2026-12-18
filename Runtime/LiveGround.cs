@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -46,6 +47,16 @@ namespace Loam
         /// <summary>The ground's own clock (s): what <see cref="Step"/> has added up.</summary>
         public float Time { get; private set; }
 
+        /// <summary>
+        /// Ground the grains give back lies no steeper than its angle of repose (<see cref="VoxelEditor.DepositAtRepose"/>):
+        /// what would stand steeper runs on down into the lower column beside it, as on a heap's flank. Off: straight into
+        /// the cell under each grain and up.
+        /// </summary>
+        public bool DepositsAtRepose { get; set; }
+
+        /// <summary>Loose ground with grains lying on it does not slide from under them: they hold it (<see cref="GranularSolver.MarkLying"/>).</summary>
+        public bool GrainsHoldGround { get; set; }
+
         private float _soilTimer;
         private readonly List<int> _touched = new List<int>();
         private uint _random = 12345;
@@ -78,8 +89,7 @@ namespace Loam
 
             if (_soilTimer > tick) _soilTimer = 0f;
             Grains.Step(Mathf.Min(deltaTime, 1f / 30f), default, false);
-            var deposits = Grains.Deposits;
-            for (var k = 0; k < deposits.Length; k++) Give(deposits[k].Cell, deposits[k].Material, deposits[k].Units);
+            GiveAll(Grains.Deposits);
             while (Grains.Impacts.TryDequeue(out _)) Impacts++;
         }
 
@@ -88,7 +98,7 @@ namespace Loam
             if (Soil.ActiveCount == 0) return;
             // What may leave the grid as grains this tick: the room the solver has left (a little is kept for crumbs).
             Soil.ParticleBudget = Mathf.Max(0, Grains.Free - 512) * GranularSolver.UnitsPerGrain;
-            Soil.Step(Time);
+            Soil.Step(Time, GrainsHoldGround ? Grains : null);
             var changed = Soil.Changed;
             MovedCells += changed.Length;
             var vs = Grid.VoxelSize;
@@ -132,11 +142,51 @@ namespace Loam
             Changed?.Invoke(min, max);
         }
 
+        /// <summary>
+        /// A step's deposits go into the grid together (<see cref="VoxelEditor.DepositAll"/>), as <see cref="Give"/> puts
+        /// each, and wake the soil where they went.
+        /// </summary>
+        private void GiveAll(NativeList<ParticleDeposit> deposits)
+        {
+            if (deposits.Length == 0) return;
+            if (!_given.IsCreated)
+            {
+                _given = new NativeList<int>(256, Allocator.Persistent);
+                _givenEnd = new NativeList<int>(256, Allocator.Persistent);
+            }
+
+            NoRoom += VoxelEditor.DepositAll(Grid, Palette, deposits.AsArray(), DepositsAtRepose, _given, _givenEnd);
+            Soil.Activate(_given.AsArray());
+            if (Changed == null) return;
+            var from = 0;
+            for (var k = 0; k < _givenEnd.Length; k++)
+            {
+                var to = _givenEnd[k];
+                if (to == from) continue;
+                Vector3Int min = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), max = new Vector3Int(int.MinValue, int.MinValue, int.MinValue);
+                for (var t = from; t < to; t++)
+                {
+                    Grid.Decompose(_given[t], out var x, out var y, out var z);
+                    var at = new Vector3Int(x, y, z);
+                    min = Vector3Int.Min(min, at);
+                    max = Vector3Int.Max(max, at);
+                }
+
+                Changed(min, max);
+                from = to;
+            }
+        }
+
+        private NativeList<int> _given, _givenEnd;
+
         /// <summary>Ground goes (back) into the grid at a cell, piling up the column where the cell is full.</summary>
         private void Give(int cell, byte material, int units)
         {
             _touched.Clear();
-            NoRoom += VoxelEditor.Deposit(Grid, Palette.Granular, cell, material, units, _touched);
+            NoRoom += DepositsAtRepose
+                ? VoxelEditor.DepositAtRepose(Grid, Palette.Granular, Palette.Granular[material] ? Palette.ReposeTan[material] : GroundPalette.RubbleReposeTan,
+                    cell, material, units, _touched)
+                : VoxelEditor.Deposit(Grid, Palette.Granular, cell, material, units, _touched);
             if (_touched.Count == 0) return;
             Vector3Int min = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), max = new Vector3Int(int.MinValue, int.MinValue, int.MinValue);
             foreach (var i in _touched)
@@ -329,6 +379,8 @@ namespace Loam
         {
             Soil.Dispose();
             Grains.Dispose();
+            if (_given.IsCreated) _given.Dispose();
+            if (_givenEnd.IsCreated) _givenEnd.Dispose();
         }
     }
 }

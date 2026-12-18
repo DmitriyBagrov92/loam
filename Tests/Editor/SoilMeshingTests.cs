@@ -42,7 +42,7 @@ namespace Loam.Tests
             new SurfaceNetsJob
             {
                 HistoryAround = noSlots, HistorySlots = noSlots, HistoryWhich = noEase.Which, HistoryFrom = noEase.From, HistoryTo = noEase.To, HistoryFromLook = noEase.FromLook, HistoryToLook = noEase.ToLook,
-                Density = g.NativeDensity, Material = g.NativeMaterial, Loose = g.NativeLoose, Detail = 1f, MaterialColors = nColors, ChunkOrigins = origins,
+                Vertex = g.NativeVertex, Density = g.NativeDensity, Material = g.NativeMaterial, Loose = g.NativeLoose, Detail = 1f, MaterialColors = nColors, ChunkOrigins = origins,
                 SizeX = size, SizeY = size, SizeZ = size, ChunkSize = chunk, VoxelSize = g.VoxelSize, Output = data, IndexCounts = counts, Bounds = bounds,
             }.Schedule(2, 1).Complete();
             noSlots.Dispose();

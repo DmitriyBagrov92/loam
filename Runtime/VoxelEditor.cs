@@ -1,3 +1,8 @@
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Loam
@@ -424,6 +429,276 @@ namespace Loam
             }
 
             return amount;
+        }
+
+        /// <summary>
+        /// Adds loose ground as <see cref="Deposit"/> does, never steeper than its angle of repose: what would stand higher
+        /// than <paramref name="reposeTan"/> (rise per column) over the lowest of the four columns beside it runs on down
+        /// into that one — as ground poured onto a heap runs down its flank — for up to <paramref name="reach"/> columns.
+        /// A heap of grains going into the ground so becomes a mound of the heap's own shape. (Each grain's ground into the
+        /// cell under it built a tower where a heap was being poured — 1.5 m of ground under a heap 0.8 m tall — that stood
+        /// only while grains lay on it, and came down as a slump when they had gone.) Returns what found no room.
+        /// </summary>
+        public static int DepositAtRepose(VoxelGrid g, bool[] granular, float reposeTan, int cell, byte material, int amount,
+            System.Collections.Generic.List<int> touched, int reach = 8)
+        {
+            g.Decompose(cell, out var x, out var y, out var z);
+            // A column fills from its top ground cell up: one that is not full takes the ground before the soft cell over it
+            // (filled over it, the two stood both half full, and the drawn ground over such a pair moves by a decimetre for a
+            // few units — Deposit passes cells that are full or rigid on up).
+            var at = TopCell(g, x, y, z);
+            // Levels in density units (VoxelGrid.ColumnUnits): the rule is counted exactly, the same in every runtime.
+            var rise = RiseUnits(reposeTan);
+            for (var step = 0; step < reach && amount > 0; step++)
+            {
+                var level = Units(g, x, y, z);
+                var lowest = int.MaxValue;
+                int bx = x, bz = z;
+                for (var k = 0; k < 4; k++)
+                {
+                    var nx = x + (k == 0 ? 1 : k == 1 ? -1 : 0);
+                    var nz = z + (k == 2 ? 1 : k == 3 ? -1 : 0);
+                    if (nx < EdgeMargin || nz < EdgeMargin || nx >= g.SizeX - EdgeMargin || nz >= g.SizeZ - EdgeMargin) continue;
+                    var l = Units(g, nx, y, nz);
+                    if (l >= lowest || l >= (double)g.CeilingAt(nx, nz) * 255.0) continue; // (a solid box lies over that one: it takes no more)
+                    lowest = l;
+                    bx = nx;
+                    bz = nz;
+                }
+
+                // What a solid box over this column (or a cell from it) leaves room for (VoxelGrid.SetSolids).
+                var fit = FitUnits(g.CeilingAt(x, z), level);
+                if (lowest == int.MaxValue) break;
+                var room = Mathf.Min(fit, lowest + rise - level);
+                if (room >= amount) break; // it all lies here at its angle
+                if (room > 0) amount = amount - room + Deposit(g, granular, at, material, room, touched);
+                // The rest runs down into the lower column, onto its ground.
+                x = bx;
+                z = bz;
+                y = Mathf.Clamp(FloorCells(lowest), 1, g.SizeY - 2);
+                at = TopCell(g, x, y, z);
+            }
+
+            return Deposit(g, granular, at, material, amount, touched);
+        }
+
+        /// <summary>
+        /// Puts a list of deposits into the grid at once, in their order, each as <see cref="DepositAtRepose"/> puts it — or,
+        /// with <paramref name="atRepose"/> off, as <see cref="Deposit"/> does — compiled with Burst: the grid comes out
+        /// exactly as from those, one by one. (A heap going into the ground hands over up to a thousand small deposits a step
+        /// — 60,000 in the four seconds after a blast — and one by one, the repose rule's look round each column cost more
+        /// than the rest of the ground's work.) With <paramref name="bindCoated"/>, a coated deposit binds the ground it
+        /// lands in at once (<see cref="GroundFlags.Stable"/>), as the deposits after it find it.
+        /// <para>The cells deposit k touched go to <paramref name="touched"/>, from <paramref name="touchedEnd"/>[k − 1] (0
+        /// for the first) to <paramref name="touchedEnd"/>[k]; both lists are cleared first. Returns the units that found
+        /// no room.</para>
+        /// </summary>
+        public static unsafe int DepositAll(VoxelGrid g, GroundPalette palette, NativeArray<ParticleDeposit> deposits, bool atRepose,
+            NativeList<int> touched, NativeList<int> touchedEnd, bool bindCoated = false, int reach = 8)
+        {
+            touched.Clear();
+            touchedEnd.Clear();
+            if (deposits.Length == 0) return 0;
+            var kinds = palette.Granular.Length;
+            var granular = new NativeArray<byte>(kinds, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            var tan = new NativeArray<float>(kinds, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            for (var m = 0; m < kinds; m++)
+            {
+                granular[m] = (byte)(palette.Granular[m] ? 1 : 0);
+                tan[m] = palette.Granular[m] ? palette.ReposeTan[m] : GroundPalette.RubbleReposeTan;
+            }
+
+            var left = new NativeArray<int>(1, Allocator.TempJob);
+            new DepositAllJob
+            {
+                Density = g.NativeDensity, Material = g.NativeMaterial, Loose = g.NativeLoose, Granular = granular, ReposeTan = tan,
+                Ceiling = g.HasCeiling ? (float*)g.NativeCeiling.GetUnsafeReadOnlyPtr() : null,
+                Deposits = deposits, Touched = touched, TouchedEnd = touchedEnd, Left = left,
+                SizeX = g.SizeX, SizeY = g.SizeY, SizeZ = g.SizeZ, Reach = reach, AtRepose = atRepose, BindCoated = bindCoated,
+            }.Run();
+            var noRoom = left[0];
+            left.Dispose();
+            granular.Dispose();
+            tan.Dispose();
+            return noRoom;
+        }
+
+        /// <summary><see cref="Deposit"/> and <see cref="DepositAtRepose"/>, step for step, for a list of deposits.</summary>
+        [BurstCompile]
+        private unsafe struct DepositAllJob : IJob
+        {
+            public NativeArray<byte> Density, Material, Loose;
+            /// <summary>Per material: 1 when it is granular; the rise per column it stands at.</summary>
+            [ReadOnly] public NativeArray<byte> Granular;
+            [ReadOnly] public NativeArray<float> ReposeTan;
+            /// <summary>How high each column's ground may stand (<see cref="VoxelGrid.NativeCeiling"/>); null: no box lies on the ground.</summary>
+            [NativeDisableUnsafePtrRestriction] public float* Ceiling;
+            [ReadOnly] public NativeArray<ParticleDeposit> Deposits;
+            public NativeList<int> Touched, TouchedEnd;
+            public NativeArray<int> Left;
+            public int SizeX, SizeY, SizeZ, Reach;
+            public bool AtRepose, BindCoated;
+
+            public void Execute()
+            {
+                var left = 0;
+                for (var k = 0; k < Deposits.Length; k++)
+                {
+                    var d = Deposits[k];
+                    var from = Touched.Length;
+                    left += AtRepose
+                        ? AtReposeOne(d.Cell, d.Material, d.Units, ReposeTan[math.min((int)d.Material, ReposeTan.Length - 1)])
+                        : DepositOne(d.Cell, d.Material, d.Units);
+                    if (BindCoated && d.Coated)
+                        for (var t = from; t < Touched.Length; t++)
+                        {
+                            var i = Touched[t];
+                            if (Density[i] > 0) Loose[i] = (byte)(Loose[i] | GroundFlags.Stable);
+                        }
+
+                    TouchedEnd.Add(Touched.Length);
+                }
+
+                Left[0] = left;
+            }
+
+            private float CeilingAt(int x, int z) => Ceiling == null ? float.PositiveInfinity : Ceiling[z * SizeX + x];
+
+            private int Units(int x, int y, int z) =>
+                VoxelGrid.ColumnUnits(Density.AsReadOnlySpan(), SizeX, SizeY, SizeZ, x, z, y, LevelReach);
+
+            /// <summary>As <see cref="Deposit"/>.</summary>
+            private int DepositOne(int cell, byte material, int amount)
+            {
+                var stride = SizeX * SizeZ;
+                var y = cell / stride;
+                var column = cell - y * stride;
+                for (; amount > 0 && y < SizeY - 1; y++)
+                {
+                    var i = y * stride + column;
+                    var d = Density[i];
+                    var rigid = GroundFlags.IsRigid(d, Loose[i], Granular[Material[i]] != 0);
+                    if (rigid || d == 255) continue;
+                    var add = math.min(amount, 255 - d);
+                    if (d < VoxelGrid.Iso) Material[i] = material;
+                    Loose[i] = 1;
+                    Density[i] = (byte)(d + add);
+                    amount -= add;
+                    Touched.Add(i);
+                }
+
+                return amount;
+            }
+
+            /// <summary>As <see cref="DepositAtRepose"/>.</summary>
+            private int AtReposeOne(int cell, byte material, int amount, float reposeTan)
+            {
+                var stride = SizeX * SizeZ;
+                var y = cell / stride;
+                var z = (cell - y * stride) / SizeX;
+                var x = cell - y * stride - z * SizeX;
+                var at = TopCell(x, y, z);
+                var rise = RiseUnits(reposeTan);
+                for (var step = 0; step < Reach && amount > 0; step++)
+                {
+                    var level = Units(x, y, z);
+                    var lowest = int.MaxValue;
+                    int bx = x, bz = z;
+                    for (var k = 0; k < 4; k++)
+                    {
+                        var nx = x + (k == 0 ? 1 : k == 1 ? -1 : 0);
+                        var nz = z + (k == 2 ? 1 : k == 3 ? -1 : 0);
+                        if (nx < EdgeMargin || nz < EdgeMargin || nx >= SizeX - EdgeMargin || nz >= SizeZ - EdgeMargin) continue;
+                        var l = Units(nx, y, nz);
+                        if (l >= lowest || l >= (double)CeilingAt(nx, nz) * 255.0) continue;
+                        lowest = l;
+                        bx = nx;
+                        bz = nz;
+                    }
+
+                    var fit = FitUnits(CeilingAt(x, z), level);
+                    if (lowest == int.MaxValue) break;
+                    var room = math.min(fit, lowest + rise - level);
+                    if (room >= amount) break;
+                    if (room > 0) amount = amount - room + DepositOne(at, material, room);
+                    x = bx;
+                    z = bz;
+                    y = math.clamp(FloorCells(lowest), 1, SizeY - 2);
+                    at = TopCell(x, y, z);
+                }
+
+                return DepositOne(at, material, amount);
+            }
+
+            /// <summary>As <see cref="VoxelEditor.TopCell"/>.</summary>
+            private int TopCell(int x, int y, int z)
+            {
+                var stride = SizeX * SizeZ;
+                var column = z * SizeX + x;
+                y = math.clamp(y, 1, SizeY - 2);
+                var top = -1;
+                if (Density[y * stride + column] >= VoxelGrid.Iso)
+                {
+                    top = y;
+                    for (var k = 0; k < LevelReach && top + 1 <= SizeY - 2 && Density[(top + 1) * stride + column] >= VoxelGrid.Iso; k++) top++;
+                }
+                else
+                {
+                    for (var yy = y - 1; yy >= 1 && yy >= y - LevelReach; yy--)
+                    {
+                        if (Density[yy * stride + column] < VoxelGrid.Iso) continue;
+                        top = yy;
+                        break;
+                    }
+                }
+
+                if (top < 0) return math.max(y - LevelReach, 1) * stride + column;
+                var i = top * stride + column;
+                return Density[i] < 255 ? i : (top + 1) * stride + column;
+            }
+        }
+
+        /// <summary>How many cells of window it looks up and down from a level for a column's ground.</summary>
+        private const int LevelReach = 8;
+
+        /// <summary>The rise of a slope at <paramref name="reposeTan"/> from one column to the next, in density units (down).</summary>
+        private static int RiseUnits(float reposeTan) => (int)math.floor((double)reposeTan * 255.0);
+
+        /// <summary>The units a column at <paramref name="level"/> has room for under a box's ceiling (none: no limit).</summary>
+        private static int FitUnits(float ceiling, int level) =>
+            float.IsPositiveInfinity(ceiling) ? int.MaxValue : math.max(0, (int)math.floor((double)ceiling * 255.0) - level);
+
+        /// <summary>The cell a level in units is in (down, for the levels under the grid too).</summary>
+        private static int FloorCells(int units) => units >= 0 ? units / 255 : -((254 - units) / 255);
+
+        /// <summary><see cref="VoxelGrid.ColumnUnits"/> of a column.</summary>
+        private static int Units(VoxelGrid g, int x, int y, int z) =>
+            VoxelGrid.ColumnUnits(g.Density, g.SizeX, g.SizeY, g.SizeZ, x, z, y, LevelReach);
+
+        /// <summary>The cell ground poured into a column goes into first: its top ground cell, if not full, else the one over it.</summary>
+        private static int TopCell(VoxelGrid g, int x, int y, int z)
+        {
+            // The top of the ground there as ColumnLevel finds it: up while the cells hold ground, else down — never across air.
+            y = Mathf.Clamp(y, 1, g.SizeY - 2);
+            var top = -1;
+            if (g.Density[g.Index(x, y, z)] >= VoxelGrid.Iso)
+            {
+                top = y;
+                for (var k = 0; k < LevelReach && top + 1 <= g.SizeY - 2 && g.Density[g.Index(x, top + 1, z)] >= VoxelGrid.Iso; k++) top++;
+            }
+            else
+            {
+                for (var yy = y - 1; yy >= 1 && yy >= y - LevelReach; yy--)
+                {
+                    if (g.Density[g.Index(x, yy, z)] < VoxelGrid.Iso) continue;
+                    top = yy;
+                    break;
+                }
+            }
+
+            if (top < 0) return g.Index(x, Mathf.Max(y - LevelReach, 1), z);
+            var i = g.Index(x, top, z);
+            return g.Density[i] < 255 ? i : g.Index(x, top + 1, z);
         }
 
         /// <summary>

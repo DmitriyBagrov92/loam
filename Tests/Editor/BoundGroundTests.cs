@@ -92,8 +92,10 @@ namespace Loam.Tests
             Gallery();
             var roof = Solid(9, 12, 6, 7, 6, 17);
             Run(20f);
-            Assert.Less(Solid(9, 12, 6, 7, 6, 17), roof / 2, "untreated, the roof comes down");
-            Assert.Greater(Solid(9, 12, 3, 5, 6, 17), 20, "and fills the gallery");
+            // Untreated, the roof comes down: what stood over the gallery falls into it and the ground over it sinks. (The
+            // ground falling after it settles at its angle over the gallery — where the roof was is ground again.)
+            Assert.Greater(Solid(9, 12, 3, 5, 6, 17), 4 * 3 * 12 * 3 / 4, "untreated, the roof comes down into the gallery and fills it");
+            Assert.Less(Solid(9, 12, 12, 12, 6, 17), 4 * 12 / 4, "and the ground over it sinks");
 
             Fill(0, Size - 1, 3, Size - 1, 0, Size - 1, Soil, 0);
             Gallery();

@@ -21,7 +21,33 @@ namespace Loam
         /// </summary>
         public static float Amplitude(float looseShare) => math.lerp(Natural, Loose, math.saturate(looseShare * 2f));
 
-        /// <summary>Displaces <paramref name="cell"/> (grid-space vertex) along <paramref name="normal"/> and tilts the normal.</summary>
+        /// <summary>
+        /// How near its cell's faces the relief may bring a vertex (cells): <see cref="ApplyInCell"/>.
+        /// </summary>
+        public const float Margin = 0.02f;
+
+        /// <summary>
+        /// <see cref="Apply"/> for the vertex of cell <paramref name="c"/> (<paramref name="cell"/>: where the smoothing put
+        /// it, grid space), kept in its cell: the relief reaches no farther than the vertex's room to the cell's nearest
+        /// face (less <see cref="Margin"/>) — none for a vertex the smoothing put on a face or out of its cell. What the
+        /// meshers draw (and <see cref="TerrainSurface"/> stands on). Pushed past a cell's face, a small step's vertices
+        /// crossed each other: its side folded over its top or faced away from a slanting look, and the ground was seen
+        /// through (0.3.4: 13–68 of 150 000 rays on a poured heap met a face from behind first). The reach shrinks to
+        /// nothing at a face from either side: the surface stays where it was as it rises through a layer of cells (held
+        /// to the cell's box instead, a vertex jumped by up to the relief's height as its surface went from one cell into
+        /// the next, and a heap's clods lying on it shook).
+        /// </summary>
+        public static void ApplyInCell(ref float3 cell, ref float3 normal, float amplitude, int3 c)
+        {
+            var local = cell - c;
+            var room = math.cmin(math.min(local, 1f - local)) - Margin;
+            Apply(ref cell, ref normal, math.clamp(room, 0f, amplitude));
+        }
+
+        /// <summary>
+        /// Displaces <paramref name="cell"/> (grid-space vertex) along <paramref name="normal"/> and tilts the normal — out
+        /// of its cell too, as far as the relief reaches: the meshers keep it in (<see cref="ApplyInCell"/>).
+        /// </summary>
         public static void Apply(ref float3 cell, ref float3 normal, float amplitude)
         {
             if (amplitude <= 0f) return;

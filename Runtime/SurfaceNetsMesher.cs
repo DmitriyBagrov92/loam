@@ -34,6 +34,7 @@ namespace Loam
             var span = size + 1; // cells from c0-1 .. c0+size-1
             var cacheLength = span * span * span;
             for (var i = 0; i < cacheLength; i++) vertexCache[i] = -1;
+            if (KeptCache.Length < cacheLength) KeptCache = new Unity.Mathematics.float3[cacheLength];
 
             var vs = g.VoxelSize;
             var origin = new Vector3(cx0, cy0, cz0);
@@ -63,6 +64,7 @@ namespace Loam
 
                         // Vertex: Surface Nets crossing average, relaxed with its neighbours (same as SurfaceNetsJob).
                         var rl = relaxed[CacheIndex(cx - cx0 + 1, cy - cy0 + 1, cz - cz0 + 1, span)];
+                        if (rl.w == 0f) continue; // (a speck, not drawn: SurfaceRelax.Speck)
                         var local = new Vector3(rl.x, rl.y, rl.z);
                         var cell = new Vector3(cx, cy, cz);
 
@@ -116,12 +118,14 @@ namespace Loam
                         if (detail > 0f && !SurfaceRelax.OnBorder(cx, cz, g.SizeX, g.SizeZ)) // the rim stays on the boundary line
                         {
                             Unity.Mathematics.float3 p = cell + local, nn = normal;
-                            TerrainDetail.Apply(ref p, ref nn, detail * TerrainDetail.Amplitude(looseW * inv));
+                            TerrainDetail.ApplyInCell(ref p, ref nn, detail * TerrainDetail.Amplitude(looseW * inv), new Unity.Mathematics.int3(cx, cy, cz));
+                            p = SurfaceRelax.Hold(p, new Unity.Mathematics.int3(cx, cy, cz), rl.w); // (thin ground stays the right way out)
                             cell = (Vector3)p - local;
                             normal = nn;
                         }
 
                         vertexCache[CacheIndex(cx - cx0 + 1, cy - cy0 + 1, cz - cz0 + 1, span)] = buffers.Vertices.Count;
+                        KeptCache[CacheIndex(cx - cx0 + 1, cy - cy0 + 1, cz - cz0 + 1, span)] = VoxelGrid.KeptVertex(cell + local, cx, cy, cz);
                         buffers.Vertices.Add((cell + local - origin) * vs);
                         buffers.Normals.Add(normal);
                         // Colour alpha = how loose (poured / slid) the ground here is: the shader turns it into a spoil-heap look.
@@ -158,21 +162,21 @@ namespace Loam
                 if (x + 1 < g.SizeX && y >= 1 && z >= 1 && y <= g.SizeY - 2 && z <= g.SizeZ - 2 && s0 != g.IsSolid(x + 1, y, z))
                 {
                     EmitQuad(buffers, vertexCache, span, cx0, cy0, cz0,
-                        x, y - 1, z - 1, x, y, z - 1, x, y, z, x, y - 1, z, s0);
+                        x, y - 1, z - 1, x, y, z - 1, x, y, z, x, y - 1, z, s0, 0);
                 }
 
                 // Y edge: cells around it in the ZX plane.
                 if (y + 1 < g.SizeY && x >= 1 && z >= 1 && x <= g.SizeX - 2 && z <= g.SizeZ - 2 && s0 != g.IsSolid(x, y + 1, z))
                 {
                     EmitQuad(buffers, vertexCache, span, cx0, cy0, cz0,
-                        x - 1, y, z - 1, x - 1, y, z, x, y, z, x, y, z - 1, s0);
+                        x - 1, y, z - 1, x - 1, y, z, x, y, z, x, y, z - 1, s0, 1);
                 }
 
                 // Z edge: cells around it in the XY plane.
                 if (z + 1 < g.SizeZ && x >= 1 && y >= 1 && x <= g.SizeX - 2 && y <= g.SizeY - 2 && s0 != g.IsSolid(x, y, z + 1))
                 {
                     EmitQuad(buffers, vertexCache, span, cx0, cy0, cz0,
-                        x - 1, y - 1, z, x, y - 1, z, x, y, z, x - 1, y, z, s0);
+                        x - 1, y - 1, z, x, y - 1, z, x, y, z, x - 1, y, z, s0, 2);
                 }
             }
 
@@ -222,6 +226,8 @@ namespace Loam
         }
 
         private static readonly float[] Corners = new float[8];
+        /// <summary>Each cached vertex as <see cref="VoxelGrid.NativeVertex"/> keeps it (grid space): how its quads are cut.</summary>
+        private static Unity.Mathematics.float3[] KeptCache = new Unity.Mathematics.float3[0];
         private static readonly float[] LayerWeights = new float[8];
 
         public static int CacheSize(int chunkSize) => (chunkSize + 1) * (chunkSize + 1) * (chunkSize + 1);
@@ -229,29 +235,44 @@ namespace Loam
         private static int CacheIndex(int lx, int ly, int lz, int span) => (ly * span + lz) * span + lx;
 
         /// <summary>
-        /// Cells c0..c3 wind so that Cross(c1-c0, c2-c0) points along +axis. If the lower point is solid,
-        /// the outside is +axis, so keep that order; otherwise flip.
+        /// Cells c0..c3 wind so that Cross(c1-c0, c2-c0) points along +axis (the outside if the edge's lower point is
+        /// solid); cut and faced as SurfaceNetsJob does it (<see cref="VoxelGrid.QuadCut"/>).
         /// </summary>
         private static void EmitQuad(MeshBuffers b, int[] cache, int span, int cx0, int cy0, int cz0,
             int ax, int ay, int az, int bx, int by, int bz, int cx, int cy, int cz, int dx, int dy, int dz,
-            bool lowerSolid)
+            bool lowerSolid, int axis)
         {
-            var va = cache[CacheIndex(ax - cx0 + 1, ay - cy0 + 1, az - cz0 + 1, span)];
-            var vb = cache[CacheIndex(bx - cx0 + 1, by - cy0 + 1, bz - cz0 + 1, span)];
-            var vc = cache[CacheIndex(cx - cx0 + 1, cy - cy0 + 1, cz - cz0 + 1, span)];
-            var vd = cache[CacheIndex(dx - cx0 + 1, dy - cy0 + 1, dz - cz0 + 1, span)];
+            int ia = CacheIndex(ax - cx0 + 1, ay - cy0 + 1, az - cz0 + 1, span), ib = CacheIndex(bx - cx0 + 1, by - cy0 + 1, bz - cz0 + 1, span);
+            int ic = CacheIndex(cx - cx0 + 1, cy - cy0 + 1, cz - cz0 + 1, span), id = CacheIndex(dx - cx0 + 1, dy - cy0 + 1, dz - cz0 + 1, span);
+            var va = cache[ia];
+            var vb = cache[ib];
+            var vc = cache[ic];
+            var vd = cache[id];
             if (va < 0 || vb < 0 || vc < 0 || vd < 0) return;
 
-            if (lowerSolid)
+            Unity.Mathematics.float3 ka = KeptCache[ia], kb = KeptCache[ib], kc = KeptCache[ic], kd = KeptCache[id];
+            var cut = VoxelGrid.QuadCut(ka, kb, kc, kd, axis, new Unity.Mathematics.int3(cx, cy, cz), out var squashed);
+            var turned = squashed != 0 && Unity.Mathematics.math.dot(VoxelGrid.SquashedNormal(ka, kb, kc, kd, cut, squashed),
+                b.Normals[va] + b.Normals[vb] + b.Normals[vc] + b.Normals[vd]) < 0f;
+            VoxelGrid.Windings(ka, kb, kc, kd, cut, squashed, lowerSolid, turned, out var first, out var second);
+            if ((cut & VoxelGrid.QuadOtherDiagonal) != 0)
             {
-                b.Indices.Add(va); b.Indices.Add(vb); b.Indices.Add(vc);
-                b.Indices.Add(va); b.Indices.Add(vc); b.Indices.Add(vd);
+                Triangle(b, va, vb, vd, first);
+                Triangle(b, vb, vc, vd, second);
             }
             else
             {
-                b.Indices.Add(va); b.Indices.Add(vc); b.Indices.Add(vb);
-                b.Indices.Add(va); b.Indices.Add(vd); b.Indices.Add(vc);
+                Triangle(b, va, vb, vc, first);
+                Triangle(b, va, vc, vd, second);
             }
+        }
+
+        /// <summary>A triangle wound as given (its front to +axis), or turned round.</summary>
+        private static void Triangle(MeshBuffers b, int p, int q, int r, bool asGiven)
+        {
+            b.Indices.Add(p);
+            b.Indices.Add(asGiven ? q : r);
+            b.Indices.Add(asGiven ? r : q);
         }
     }
 }

@@ -178,6 +178,95 @@ namespace Loam.Tests
             Assert.Less(lowest, Lying, $"{scene}: it was left {lowest * 100f:F0} cm up in the air, where the stack had been");
         }
 
+        // ---------------------------------------------------------------- ground growing into a clod lying still swallows it
+
+        public enum Still
+        {
+            Asleep,
+            KeptAwake,
+            ALump,
+        }
+
+        /// <summary>
+        /// Ground growing into a clod lying still on it (the heap's own ground going in round it, loose ground sliding onto
+        /// it) swallows it where it lies: it goes into the ground, and it is not lifted. (It was lifted out gently, by as much
+        /// as the ground grew — up to its own size as a heap went in round it — and came back down as it went in itself: the
+        /// clods at the foot of a settling heap rose and sank all the while the heap went in.)
+        /// </summary>
+        [Test]
+        public void GroundGrowingIntoAClodLyingStill_SwallowsIt_ItIsNotLifted([Values] Still still)
+        {
+            _solver.AbsorbDelay = new Vector2(60f, 60f); // (it has no reason to go by itself for a minute)
+            var at = new Vector3(8f, FloorTop, 8f);
+            int units;
+            if (still == Still.ALump)
+            {
+                units = 4 * GranularSolver.UnitsPerGrain;
+                _solver.AddLump(at, Vector3.zero, Soil, 4, units);
+            }
+            else
+            {
+                units = GranularSolver.UnitsPerGrain;
+                Asleep(at, 0.08f, 60f);
+            }
+
+            var all = _solver.Particles;
+            var clod = all[0];
+            clod.Position = clod.Previous = new float3(at.x, FloorTop + clod.Radius, at.z);
+            all[0] = clod;
+            for (var t = 0f; t < 0.7f; t += Dt) Step(still.ToString());
+            var start = _solver.Particles[0].Position.y;
+            var startMass = GridMass();
+
+            // The ground grows round it: 3 units a frame in each of the nine columns round it, 22 cm in two thirds of a second.
+            var given = 0;
+            var highest = start;
+            var swallowed = false;
+            for (var f = 0; f < 40; f++)
+            {
+                for (var z = 15; z <= 17; z++)
+                for (var x = 15; x <= 17; x++)
+                {
+                    Assert.AreEqual(0, VoxelEditor.Deposit(_g, _palette.Granular, _g.Index(x, 3, z), Soil, 3, _touched));
+                    given += 3;
+                }
+
+                if (still == Still.KeptAwake) _solver.WakeBox(at - Vector3.one, at + Vector3.one); // (the host wakes what lies on ground that moved)
+                Step(still.ToString());
+                var p = _solver.Particles[0];
+                highest = math.max(highest, p.Position.y);
+                swallowed |= p.Kind == GranularSolver.Settle;
+            }
+
+            var report = $"{still}: it rose {(highest - start) * 100f:F1} cm while the ground grew 22 cm round it; {(swallowed ? "it went in" : "it stayed a clod")}";
+            Assert.Less(highest - start, 0.01f, "it was not lifted: " + report);
+            Assert.IsTrue(swallowed, "it went into the ground where it lay: " + report);
+            for (var t = 0f; t < 3f && _solver.Count > 0; t += Dt) Step(still.ToString());
+            Assert.AreEqual(0, _solver.Count, "all of it went in: " + report);
+            Assert.AreEqual(startMass + given + units, GridMass(), "no ground lost: " + report);
+        }
+
+        /// <summary>
+        /// A clod born in the ground (thrown out of a blast into ground not drawn out yet, crumbled out of a bank) is lifted out
+        /// gently — it is not swallowed at once.
+        /// </summary>
+        [TestCase(0.02f)]
+        [TestCase(0.04f)]
+        [TestCase(0.06f)]
+        public void AClodBornInTheGround_IsLiftedOut_NotSwallowed(float deep)
+        {
+            _solver.AbsorbDelay = new Vector2(60f, 60f);
+            const float r = 0.08f;
+            _solver.Add(new Vector3(8f, FloorTop + r - deep, 8f), Vector3.zero, Soil, GranularSolver.Mass, r, 30f, GranularSolver.UnitsPerGrain);
+            _solver.Add(new Vector3(10f, FloorTop + r + 0.3f, 10f), Vector3.zero, Soil, GranularSolver.Mass, r, 30f, GranularSolver.UnitsPerGrain); // (one let fall: how a clod lies)
+            for (var t = 0f; t < 1f; t += Dt) Step("born in the ground");
+            Assert.AreEqual(2, _solver.Count, $"{deep * 100f:F0} cm deep: neither went into the ground");
+            var born = _solver.Particles[0].Position.x < 9f ? _solver.Particles[0] : _solver.Particles[1];
+            var fell = _solver.Particles[0].Position.x < 9f ? _solver.Particles[1] : _solver.Particles[0];
+            Assert.AreEqual(GranularSolver.Mass, born.Kind, $"{deep * 100f:F0} cm deep: it is still a clod");
+            Assert.AreEqual(fell.Position.y, born.Position.y, 0.005f, $"{deep * 100f:F0} cm deep: it was lifted out onto the ground, where one let fall lies");
+        }
+
         // ---------------------------------------------------------------- ground is never handed back into the air
 
         [Test]
