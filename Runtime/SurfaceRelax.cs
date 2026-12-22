@@ -191,6 +191,20 @@ namespace Loam
             return c + q;
         }
 
+        /// <summary>Whether the samples x0 … x1 of four rows are all ground, or all air.</summary>
+        private static bool Plain(NativeArray<byte> density, int r00, int r10, int r01, int r11, int x0, int x1)
+        {
+            int all = 255, any = 0;
+            for (var x = x0; x <= x1; x++)
+            {
+                int a = density[r00 + x], b = density[r10 + x], c = density[r01 + x], d = density[r11 + x];
+                all &= a & b & c & d;
+                any |= a | b | c | d;
+            }
+
+            return (all & 128) != 0 || (any & 128) == 0; // (VoxelGrid.Iso is 128: the top bit says which)
+        }
+
         /// <summary>
         /// Relaxed vertex offsets for the cells (c0 - 1 .. c0 + size - 1)³, indexed ((y * span + z) * span + x) with
         /// span = size + 1: xyz = position relative to the cell's minimum corner, w ≥ 1 where the cell has a vertex (1 + the
@@ -222,6 +236,13 @@ namespace Loam
                 var inside = cy >= 0 && cz >= 0 && cy <= sizeY - 2 && cz <= sizeZ - 2;
                 int r00 = (cy * sizeZ + cz) * sizeX, r10 = r00 + sizeZ * sizeX, r01 = r00 + sizeX, r11 = r10 + sizeX;
                 var before = -1;
+                // Four rows of samples all ground or all air (most are, under the ground and over it): no surface along it.
+                if (!inside || Plain(density, r00, r10, r01, r11, math.max(p0.x, 0), math.min(p0.x + ps, sizeX - 1)))
+                {
+                    for (var lx = 0; lx < ps; lx++) slot[row + lx] = -1;
+                    continue;
+                }
+
                 for (var lx = 0; lx < ps; lx++)
                 {
                     var i = row + lx;

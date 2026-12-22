@@ -238,6 +238,10 @@ namespace Loam
                     for (var cx = cx0 - 1; cx < cx0 + size; cx++)
                     {
                         if (cx < 0 || cx > SizeX - 2) continue;
+                        // Vertex: Surface Nets crossing average, relaxed with its neighbours (see SurfaceRelax). (No surface
+                        // crosses the cell, or it is a speck, not drawn — SurfaceRelax.Speck: told before a corner is read.)
+                        var relax = relaxed[((cy - cy0 + 1) * span + (cz - cz0 + 1)) * span + (cx - cx0 + 1)];
+                        if (relax.w == 0f) continue;
                         var mask = 0;
                         for (var c = 0; c < 8; c++)
                         {
@@ -248,9 +252,6 @@ namespace Loam
 
                         if (mask == 0 || mask == 255) continue;
 
-                        // Vertex: Surface Nets crossing average, relaxed with its neighbours (see SurfaceRelax).
-                        var relax = relaxed[((cy - cy0 + 1) * span + (cz - cz0 + 1)) * span + (cx - cx0 + 1)];
-                        if (relax.w == 0f) continue; // (a speck, not drawn: SurfaceRelax.Speck)
                         var local = relax.xyz;
                         var gx = (d[1] + d[3] + d[5] + d[7]) - (d[0] + d[2] + d[4] + d[6]);
                         var gy = (d[2] + d[3] + d[6] + d[7]) - (d[0] + d[1] + d[4] + d[5]);
@@ -411,6 +412,7 @@ namespace Loam
             for (var z = cz0; z < cz0 + size && z < SizeZ; z++)
             for (var x = cx0; x < cx0 + size && x < SizeX; x++)
             {
+                if (cache[CacheIndex(new int3(x, y, z) - o, span)] < 0) continue; // (each of the three quads has this cell's vertex)
                 var s0 = Solid(x, y, z);
                 var drawn = 0; // (the faces drawn here, for what lies on the ground as it is drawn: VoxelGrid.NativeVertex)
                 if (x + 1 < SizeX && y >= 1 && z >= 1 && y <= SizeY - 2 && z <= SizeZ - 2 && s0 != Solid(x + 1, y, z))

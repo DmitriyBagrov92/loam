@@ -153,5 +153,26 @@ namespace Loam.Tests
                 Assert.LessOrEqual(TerrainProjection.Stretch(f, TerrainProjection.Normal(f, Vector3.up)), 1.7325f, f.ToString("F3"));
             }
         }
+
+        /// <summary>By the shape's normal a photo runs on over the corners between faces; where a face stands off the shape, by the face.</summary>
+        [TestCase(5f)]
+        [TestCase(12f)]
+        [TestCase(20f)]
+        [TestCase(27f)]
+        [TestCase(75f)]
+        public void ShapeNormal_JoinsTheFaces_ButNeverSmears(float off)
+        {
+            var rng = new System.Random(11);
+            Vector3 Any() => new Vector3((float)rng.NextDouble() - 0.5f, (float)rng.NextDouble() - 0.5f, (float)rng.NextDouble() - 0.5f).normalized;
+            for (var i = 0; i < 1000; i++)
+            {
+                var shape = Any();
+                var face = Quaternion.AngleAxis(off, Vector3.Cross(shape, Any()).normalized) * shape;
+                var n = TerrainProjection.ShapeNormal(face, shape);
+                if (off < 14f) Assert.Less(Vector3.Angle(n, shape), 1f, "close by: the shape picks, whatever the face");
+                if (off > 26f) Assert.Less(Vector3.Angle(n, face), 1f, "well off: the face picks");
+                Assert.LessOrEqual(TerrainProjection.Stretch(face, n), 2.9f, $"face {face:F3}, shape {shape:F3}");
+            }
+        }
     }
 }

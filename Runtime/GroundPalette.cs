@@ -15,6 +15,8 @@ namespace Loam
         public float ReposeAngle;
         /// <summary>The height (cells) of a vertical face it holds before slumping.</summary>
         public int CohesionHeight;
+        /// <summary>The small relief it shows where it was dug (<see cref="TerrainRefineJob"/>).</summary>
+        public GroundRelief Relief;
 
         /// <summary>Ground nothing breaks: the bottom of a world.</summary>
         public static GroundMaterial Bedrock(Color32 color) =>
@@ -35,6 +37,7 @@ namespace Loam
             Granular = new bool[n];
             ReposeTan = new float[n];
             Cohesion = new int[n];
+            Reliefs = new GroundRelief[n];
             for (var i = 0; i < n; i++)
             {
                 var m = materials[i];
@@ -44,6 +47,7 @@ namespace Loam
                 Granular[i] = m.Granular;
                 ReposeTan[i] = m.Hardness == Indestructible ? 1f : Mathf.Tan(Mathf.Clamp(m.ReposeAngle, 5f, 85f) * Mathf.Deg2Rad);
                 Cohesion[i] = m.CohesionHeight;
+                Reliefs[i] = m.Relief;
             }
 
             BedrockIndex = n - 1;
@@ -59,6 +63,8 @@ namespace Loam
         public int[] Cohesion { get; }
         public int[] Hardness { get; }
         public Color32[] Colors { get; }
+        /// <summary>The small relief each shows where it was dug.</summary>
+        public GroundRelief[] Reliefs { get; }
         public string[] Names { get; }
         public int BedrockIndex { get; }
     }

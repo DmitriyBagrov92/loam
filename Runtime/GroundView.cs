@@ -27,12 +27,17 @@ namespace Loam
         public bool Colliders = true;
         [Tooltip("Scale of the small relief on the surface (0 = plain surface nets; 1 = strong, made to go under textures).")]
         public float Detail;
+        [Tooltip("How fine dug ground is drawn: each face split this many times a side (1 = as it is touched, 2 or 4; TerrainRefineJob). The colliders stay plain.")]
+        [Range(1, 4)] public int Fineness = 1;
+        [Tooltip("How strong the relief of dug ground is (GroundMaterial.Relief; 0 = none). Only with Fineness.")]
+        [Range(0f, 1f)] public float Relief = 1f;
         [Tooltip("Layer of the chunk objects.")]
         public int Layer;
 
         private VoxelGrid _grid;
         private NativeArray<Color32> _colours;
         private TerrainEaseHistory _history;
+        private ReliefTable _reliefs;
         private bool _ownsMaterial;
         private readonly Dictionary<Vector3Int, Chunk> _chunks = new Dictionary<Vector3Int, Chunk>();
         private readonly HashSet<Vector3Int> _dirty = new HashSet<Vector3Int>();
@@ -42,6 +47,9 @@ namespace Loam
         private struct Chunk
         {
             public Mesh Mesh;
+            /// <summary>The finer mesh that is drawn (null: the one the collider has).</summary>
+            public Mesh Drawn;
+            public MeshFilter Filter;
             public MeshRenderer Renderer;
             public MeshCollider Collider;
         }
@@ -54,6 +62,14 @@ namespace Loam
             Hide();
             _grid = grid;
             _colours = new NativeArray<Color32>(palette.Colors, Allocator.Persistent);
+            if (Fineness > 1)
+            {
+                var reliefs = new GroundRelief[9];
+                for (var i = 0; i < 8 && i < palette.Reliefs.Length; i++) reliefs[i] = palette.Reliefs[i];
+                reliefs[8] = GroundRelief.Spoil;
+                _reliefs = new ReliefTable(reliefs);
+            }
+
             _history = new TerrainEaseHistory(Mathf.Max(4, ChunkSize), 1);
             if (Material == null)
             {
@@ -77,6 +93,7 @@ namespace Loam
             {
                 if (chunk.Renderer != null) Kill(chunk.Renderer.gameObject);
                 Kill(chunk.Mesh);
+                Kill(chunk.Drawn);
             }
 
             _chunks.Clear();
@@ -84,6 +101,8 @@ namespace Loam
             if (_colours.IsCreated) _colours.Dispose();
             _history?.Dispose();
             _history = null;
+            _reliefs?.Dispose();
+            _reliefs = null;
             if (_ownsMaterial && Material != null)
             {
                 Kill(Material);
@@ -169,11 +188,61 @@ namespace Loam
                 if (any) chunk.Collider.sharedMesh = _meshes[i];
             }
 
+            if (_reliefs != null) Refine(origins, size);
             origins.Dispose();
             counts.Dispose();
             bounds.Dispose();
             slots.Dispose();
             around.Dispose();
+        }
+
+        /// <summary>Draws the chunks just built finer where they were dug.</summary>
+        private void Refine(NativeArray<int3> origins, int size)
+        {
+            var g = _grid;
+            var n = origins.Length;
+            var count = new int3((g.SizeX + size - 1) / size, (g.SizeY + size - 1) / size, (g.SizeZ + size - 1) / size);
+            var levels = new NativeArray<byte>(count.x * count.y * count.z, Allocator.TempJob);
+            for (var i = 0; i < levels.Length; i++) levels[i] = (byte)(Fineness >= 4 ? 4 : 2);
+            var intact = new NativeArray<byte>(g.SizeX * g.SizeZ, Allocator.TempJob);
+            for (var z = 0; z < g.SizeZ; z++)
+            for (var x = 0; x < g.SizeX; x++) intact[z * g.SizeX + x] = (byte)(TurfCover.Intact(g, x, z) > 127 ? 1 : 0);
+            var surface = new NativeArray<float>(g.Surface, Allocator.TempJob);
+            var bounds = new NativeArray<float3x2>(n, Allocator.TempJob);
+            var dug = new NativeArray<byte>(n, Allocator.TempJob);
+            var data = Mesh.AllocateWritableMeshData(n);
+            using (var input = Mesh.AcquireReadOnlyMeshData(_meshes))
+            {
+                new TerrainRefineJob
+                {
+                    Input = input, Output = data, ChunkOrigins = origins, Vertex = g.NativeVertex, Intact = intact, Surface = surface, Levels = levels,
+                    Reliefs = _reliefs, SizeX = g.SizeX, SizeY = g.SizeY, SizeZ = g.SizeZ, ChunkSize = size, ChunksX = count.x, ChunksY = count.y,
+                    ChunksZ = count.z, VoxelSize = g.VoxelSize, Relief = Relief, Bounds = bounds, Dug = dug,
+                }.Schedule(n, 1).Complete();
+            }
+
+            _meshes.Clear();
+            for (var i = 0; i < n; i++)
+            {
+                var chunk = _chunks[_batch[i]];
+                if (chunk.Drawn == null)
+                {
+                    chunk.Drawn = new Mesh { name = chunk.Mesh.name + " (drawn)", hideFlags = HideFlags.DontSave };
+                    chunk.Drawn.MarkDynamic();
+                    chunk.Filter.sharedMesh = chunk.Drawn;
+                    _chunks[_batch[i]] = chunk;
+                }
+
+                _meshes.Add(chunk.Drawn);
+            }
+
+            Mesh.ApplyAndDisposeWritableMeshData(data, _meshes, MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontRecalculateBounds);
+            for (var i = 0; i < n; i++) _meshes[i].bounds = new Bounds((bounds[i].c0 + bounds[i].c1) * 0.5f, bounds[i].c1 - bounds[i].c0);
+            levels.Dispose();
+            intact.Dispose();
+            surface.Dispose();
+            bounds.Dispose();
+            dug.Dispose();
         }
 
         private Chunk ChunkAt(Vector3Int key, int size)
@@ -184,11 +253,12 @@ namespace Loam
             go.transform.localPosition = (Vector3)(key * size) * _grid.VoxelSize;
             var mesh = new Mesh { name = go.name, hideFlags = HideFlags.DontSave };
             mesh.MarkDynamic();
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var filter = go.AddComponent<MeshFilter>();
+            filter.sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = Material;
             renderer.enabled = false;
-            chunk = new Chunk { Mesh = mesh, Renderer = renderer, Collider = Colliders ? go.AddComponent<MeshCollider>() : null };
+            chunk = new Chunk { Mesh = mesh, Filter = filter, Renderer = renderer, Collider = Colliders ? go.AddComponent<MeshCollider>() : null };
             _chunks[key] = chunk;
             return chunk;
         }

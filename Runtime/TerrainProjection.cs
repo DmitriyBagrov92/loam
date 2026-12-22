@@ -16,6 +16,22 @@ namespace Loam
         public static Vector3 Normal(Vector3 face, Vector3 smooth) => Vector3.Dot(face, smooth) < 0f ? -face : face;
 
         /// <summary>
+        /// The same for a mesh that carries its shape's normal (<see cref="TerrainRefineJob"/>: the vertex colour's g, b):
+        /// the smooth shape picks the projection, so a stone is not cut off along a triangle's edge; where the face stands
+        /// well off the shape (cos below <see cref="ShapeAbove"/> … <see cref="FaceBelow"/>), the face does.
+        /// </summary>
+        public static Vector3 ShapeNormal(Vector3 face, Vector3 shape)
+        {
+            var f = Normal(face, shape).normalized;
+            var s = shape.normalized;
+            var t = Mathf.Clamp01((Vector3.Dot(f, s) - FaceBelow) / (ShapeAbove - FaceBelow));
+            return Vector3.Lerp(f, s, t * t * (3f - 2f * t)).normalized;
+        }
+
+        /// <summary>cos of the angle face – shape: below the first the face picks the projection, above the second the shape.</summary>
+        public const float FaceBelow = 0.9f, ShapeAbove = 0.97f;
+
+        /// <summary>
         /// How much the texture is stretched on a face with normal <paramref name="face"/> when the projection is picked by
         /// <paramref name="projection"/>: 1 = true scale; a top-down photo on a wall goes to infinity. Biplanar mapping
         /// cannot do better than √3 ≈ 1.73 (a face square to none of the axes).

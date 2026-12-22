@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+Dug ground without the squares: drawn finer than it is touched, with a relief of its own kind of ground, lit by the shape
+one sees — and never more than 3 cm from what the colliders and the grains touch.
+
+### Added
+
+- **Dug ground drawn finer** (`TerrainRefineJob`): each face of a chunk's mesh is split 2× or 4× along a curve through its
+  corners and their normals, only where the ground was dug, and lit by the shape it draws. A point on an edge depends on
+  that edge alone, so chunks — and neighbours split differently — meet without a gap, also while a rebuilt mesh eases.
+  The mesh the collider is cooked from stays as it was.
+- **Relief by the kind of ground** (`GroundMaterial.Relief`, `GroundRelief`: `Soil`, `Clay`, `Rock`, `Spoil`): crumbs,
+  slabs and shears, edges and cracks. Baked once per kind into a seamless block (`ReliefTable`).
+- **Within 3 cm.** Curve and relief together never take the drawn surface farther than `TerrainRefineJob.MostOff` from the
+  coarse one.
+- `GroundView.Fineness` (1, 2 or 4; 1 = as before) and `GroundView.Relief`. The Lab sample draws with 4.
+- `TerrainProjection.ShapeNormal`: the normal to choose a texture's projection by — the smooth shape's, so that a photo is
+  not cut along the triangles, without smearing where the face turns away from it.
+
+### Faster
+
+- Meshing a 96×48×96 field with detail takes about a quarter less time than 0.3.5 (×0.73), with every vertex record the
+  same to the bit: rows all ground or all air, cells with no vertex and cells with nothing to relax are passed over.
+
 ## 0.3.5
 
 A heap of clods goes into the ground as it is drawn — bottom up, without shaking, hovering or blinking — and the ground

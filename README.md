@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.3.5-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-360%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-392%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -34,6 +34,9 @@ operations and kept in motion by Burst jobs.
 
 - **Smooth surface from voxels.** Surface nets, relaxed over their neighbours, with optional fine relief. Chunks share
   border vertices — no seams.
+- **Dug ground without squares.** Optionally each dug face is drawn split 2× or 4× along the curve of the surface, with a
+  relief of its own kind — crumbs of soil, shears of clay, edges of rock — and lit by that shape. Never more than 3 cm
+  from what is touched; colliders and grains keep the plain mesh.
 - **Dig, scoop, blast, pour.** Tools that break ground up to their own hardness, a shovel scoop with a flat floor,
   spherical and cone-shaped blasts, loose ground poured back in.
 - **Soil that moves.** Granular materials slump when undercut beyond the height they can hold and slide until they
@@ -43,7 +46,8 @@ operations and kept in motion by Burst jobs.
   Optionally, part of the thrown ground flies as lumps — single bodies carrying several grains' worth — that break
   apart on hard landings. A lump costs one particle until it breaks.
 - **On the ground you see.** Grains collide with the very triangles the mesher draws — the ones the collider is cooked
-  from — not with the density under them: no clod hovers over the drawn ground or sinks into it.
+  from — not with the density under them: no clod hovers over the drawn ground or sinks into it. (Drawn finer, the ground
+  keeps within 3 cm of them.)
 - **Heaps go in bottom-up.** A poured heap turns into ground from its foot up, each clod flattening into the ground
   rising under it: no shaking, no clods left hanging, no ground jumping under the heap.
 - **Smooth settling.** A landed clod sinks and flattens into the ground in one continuous motion, however the ground
@@ -62,6 +66,11 @@ operations and kept in motion by Burst jobs.
   their own look.
 
 ## Gallery
+
+![The same crater as it is touched and as it is drawn](Documentation~/images/refined.png)
+
+*One crater, one mesh to touch. Left: drawn as it is touched. Right: `GroundView.Fineness` 4 with the relief of soil and
+clay. The package's plain shader, no textures.*
 
 | | |
 |---|---|
@@ -90,7 +99,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.3.5
+https://github.com/DmitriyBagrov92/loam.git#v0.4.0
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -98,12 +107,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.3.5"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.0"
   }
 }
 ```
 
-Pin a tag (`#v0.3.5`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.4.0`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -221,6 +230,19 @@ is by setting `SoilParticle.To`, `Normal` and `FlagHasTo`. Loam follows those va
 sideways, quickly down — so a clod never jitters when the mesh under it is rebuilt, and never hangs over ground that has
 sunk.
 
+### Drawing dug ground finer
+
+A cell is half a metre in most games, and a pit drawn with faces that size shows squares, most of all in low light. Set
+`GroundView.Fineness` to 2 or 4 and give the materials a `Relief`:
+
+```csharp
+new GroundMaterial { Name = "Clay", Hardness = 2, Granular = true, ReposeAngle = 48f, CohesionHeight = 3, Relief = GroundRelief.Clay }
+```
+
+Only what was dug is split; an untouched meadow keeps its mesh. A host with its own chunks schedules `TerrainRefineJob`
+after `SurfaceNetsJob`, with a level per chunk (4 near the player, 2 farther, 1 beyond), draws its output and goes on
+cooking colliders from the coarse meshes. `ReliefTable` is worked out once: keep it for the whole run.
+
 ### Boxes and bodies
 
 `VoxelGrid.SetSolids` takes up to 64 `SolidBox`es: things lying in the field that are not ground. Grains land on a box,
@@ -267,6 +289,7 @@ directional light and a camera.
 | `GroundPalette`, `GroundMaterial` | Material definitions: hardness, colour, granular, angle of repose, cohesion. |
 | `SurfaceNetsJob`, `SurfaceNetsMesher` | Chunk meshing (Burst into `Mesh.MeshData`, and a managed twin), with material weights and looseness per vertex. |
 | `SurfaceRelax`, `TerrainSurface`, `TerrainDetail`, `TerrainEase` | Surface smoothing, height queries, fine relief, eased rebuilds. |
+| `TerrainRefineJob`, `GroundRelief`, `ReliefTable` | Dug ground drawn finer than it is touched, with a relief by its kind. |
 | `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `DepositAtRepose`, `SetStable`. |
 | `SoilSimulation` | Slumping and sliding; ground under lying grains held; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
 | `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
@@ -278,6 +301,18 @@ directional light and a camera.
 | `GrainView` + `Loam/Grain` | Instanced grains coloured by material, flattened as they go in. |
 
 ## Performance
+
+0.4.0 against 0.3.5, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians of 60):
+
+| Work | 0.3.5 | 0.4.0 | |
+|---|---:|---:|---:|
+| Meshing a 96×48×96 field (108 chunks) with detail: a rough meadow | 2.67 ms | 1.96 ms | ×0.73 |
+| Meshing it with detail: two blasts' craters | 3.15 ms | 2.30 ms | ×0.73 |
+
+Drawing finer is an extra, off by default. `GroundView` redrawing the chunks round a crater, colliders cooked:
+1.9 ms with `Fineness` 1, 2.9 ms with 2, 3.8 ms with 4.
+
+### 0.3.5 against 0.3.4
 
 0.3.5 against 0.3.4, both in one run on the same machine (in the Editor: Burst, safety checks off; medians of 5 rounds,
 7 for a game's frames, 15 for smoothing and meshing; a built Player is faster):
@@ -321,7 +356,7 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-360 EditMode tests in `Tests/Editor`, covering:
+392 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -345,6 +380,8 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 - **Faces** (`FoldedFaceTests`) — rays falling on craters, heaps and crusts meet every face from the front; flat ground on
   a layer of grid corners seen slanting from every side shows no slit; small bumps seen from low show no gap under
   their lips; the relief keeps each vertex in its cell.
+- **Drawn finer** (`TerrainRefineTests`) — softer kinks and light that matches the shape on a pit, a wall and a crater; no
+  gap between chunks, between levels or while easing; never farther than 3 cm; no turned faces; untouched ground as it was.
 - **Boxes and bodies** (`SolidBoxTests`, `CapsuleGrainTests`) — grains land on a box, ride its moving top, are squeezed
   out from under it, never fall through; the ground never rises into a box, and the ground a box held back slides when
   the box is taken away, moved off or lifted; a heap poured against a capsule rests on it.

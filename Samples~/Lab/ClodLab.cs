@@ -21,9 +21,9 @@ namespace Loam.Samples
 
         public static GroundPalette Palette() => new GroundPalette(new[]
         {
-            new GroundMaterial { Name = "Soil", Hardness = 1, Color = new Color32(112, 90, 60, 255), Granular = true, ReposeAngle = 34f, CohesionHeight = 1 },
-            new GroundMaterial { Name = "Clay", Hardness = 2, Color = new Color32(150, 98, 66, 255), Granular = true, ReposeAngle = 48f, CohesionHeight = 3 },
-            new GroundMaterial { Name = "Rock", Hardness = 3, Color = new Color32(122, 122, 126, 255) },
+            new GroundMaterial { Name = "Soil", Hardness = 1, Color = new Color32(112, 90, 60, 255), Granular = true, ReposeAngle = 34f, CohesionHeight = 1, Relief = GroundRelief.Soil },
+            new GroundMaterial { Name = "Clay", Hardness = 2, Color = new Color32(150, 98, 66, 255), Granular = true, ReposeAngle = 48f, CohesionHeight = 3, Relief = GroundRelief.Clay },
+            new GroundMaterial { Name = "Rock", Hardness = 3, Color = new Color32(122, 122, 126, 255), Relief = GroundRelief.Rock },
             GroundMaterial.Bedrock(new Color32(52, 52, 58, 255)),
         });
 
@@ -38,7 +38,8 @@ namespace Loam.Samples
         public static readonly Vector3 Hollow = new Vector3(44f, 17f, 30f);
         public const float HollowRadius = 3.2f;
 
-        public LabWorld(Vector3 origin, string name, int grains = 16384)
+        /// <param name="fineness">How fine dug ground is drawn (<see cref="GroundView.Fineness"/>; 1 as it is touched).</param>
+        public LabWorld(Vector3 origin, string name, int grains = 16384, int fineness = 4)
         {
             var grid = new VoxelGrid(SizeX, SizeY, SizeZ, Cell);
             for (var z = 0; z < SizeZ; z++)
@@ -64,6 +65,7 @@ namespace Loam.Samples
             Root = new GameObject(name);
             Root.transform.position = origin;
             View = Root.AddComponent<GroundView>();
+            View.Fineness = fineness;
             View.Show(grid, palette);
             Grains = Root.AddComponent<GrainView>();
             Grains.Show(Ground.Grains, palette);
