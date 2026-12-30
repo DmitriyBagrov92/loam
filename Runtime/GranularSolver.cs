@@ -452,6 +452,7 @@ namespace Loam
             set
             {
                 _clumps = value;
+                Wait();
                 // (Lumps made by hand — AddLump — with no settings given break like the natural mix.)
                 var strength = value.BreakSpeed > 0f ? value : ClumpSettings.Natural;
                 for (var i = 0; i < _breakSpeed.Length; i++)
@@ -465,7 +466,17 @@ namespace Loam
         /// <summary>Lumps alive now (as of the last <see cref="Step"/>), and how many grains' worth of ground is in them.</summary>
         public int ClumpCount { get; private set; }
         public int ClumpedGrains { get; private set; }
-        public NativeArray<SoilParticle> Particles => _particles;
+
+        /// <summary>The grains (first <see cref="Count"/> entries). While a step runs (<see cref="BeginStep"/>) asking for them waits for it.</summary>
+        public NativeArray<SoilParticle> Particles
+        {
+            get
+            {
+                Wait();
+                return _particles;
+            }
+        }
+
         /// <summary>Render data written by the last <see cref="Step"/> (first <see cref="Count"/> entries).</summary>
         public NativeArray<GrainInstance> Instances { get; private set; }
         /// <summary>Ground that came to rest this step (apply to the grid, then it is cleared on the next step).</summary>
@@ -570,6 +581,7 @@ namespace Loam
             byte look = 0)
         {
             if (Count >= Capacity) return -1;
+            Wait();
             var h = Next();
             var r = new Unity.Mathematics.Random(h | 1u);
             _particles[Count] = new SoilParticle
@@ -606,6 +618,7 @@ namespace Loam
             var per = Mathf.Clamp(unitsPerGrain, 1, 255);
             var free = Capacity - Count;
             if (free <= 0) return units;
+            Wait();
             var needed = (units + per - 1) / per;
             if (needed > free) per = Mathf.Min((units + free - 1) / free, 255);
             _emit[0] = (uint)Count;
@@ -869,6 +882,7 @@ namespace Loam
         public void WakeBox(Vector3 min, Vector3 max)
         {
             if (Count == 0) return;
+            Wait();
             new WakeBoxJob { Particles = _particles, Min = min, Max = max }.Run(Count);
         }
 
@@ -879,6 +893,7 @@ namespace Loam
         public void WakeCells(NativeList<int> cells)
         {
             if (Count == 0 || cells.Length == 0) return;
+            Wait();
             var set = new NativeParallelHashSet<int>(cells.Length * 2, Allocator.TempJob);
             for (var k = 0; k < cells.Length; k++) set.Add(cells[k]);
             new WakeCellsJob
@@ -915,6 +930,7 @@ namespace Loam
         /// </summary>
         public void SetFracture(FracturePiece[] pieces, int classes, int shapes, int nodes)
         {
+            Wait();
             if (_fracture.IsCreated) _fracture.Dispose();
             _fracture = new NativeArray<FracturePiece>(pieces, Allocator.Persistent);
             _fractureClasses = classes;
@@ -925,6 +941,7 @@ namespace Loam
         internal bool MarkLying(CellSet cells)
         {
             if (Count == 0) return false;
+            Wait();
             var any = new NativeArray<int>(1, Allocator.TempJob);
             new MarkLyingJob
             {
@@ -985,7 +1002,8 @@ namespace Loam
         /// <summary>Lands every mass grain now (before a save, or to make room). Deposits go to <see cref="Deposits"/>.</summary>
         public void AbsorbAll()
         {
-            _deposits.Clear();
+            if (Stepping) EndStep(); // (what came to rest in it is handed over with the rest)
+            else _deposits.Clear();
             for (var i = 0; i < Count; i++)
             {
                 var p = _particles[i];
@@ -1001,6 +1019,7 @@ namespace Loam
         /// <summary>Absorbs every resting grain inside a world sphere into <see cref="Deposits"/> (the scoop takes them too).</summary>
         public void AbsorbWithin(Vector3 center, float radius)
         {
+            EndStep(); // (it tells grains by their places in the list, which this closes up)
             var r2 = radius * radius;
             for (var i = 0; i < Count; i++)
             {
@@ -1020,6 +1039,7 @@ namespace Loam
         /// </summary>
         public int Coat(Vector3 center, float radius)
         {
+            Wait();
             var n = 0;
             for (var i = 0; i < Count; i++)
             {
@@ -1131,9 +1151,11 @@ namespace Loam
         /// Every grain as it is — in flight, lying, going into the ground, single or a lump — as bytes to keep with a
         /// saved grid, so a save needs no <see cref="AbsorbAll"/> (which stacks what was flying into columns of loose
         /// ground). Restored into a solver over the same grid (<see cref="Restore"/>), the grains go on from where they were.
+        /// A step that was begun is ended first: give its <see cref="Deposits"/> to the grid before the grid is saved.
         /// </summary>
         public unsafe byte[] Capture()
         {
+            EndStep();
             var size = UnsafeUtility.SizeOf<SoilParticle>();
             var bytes = new byte[StateHeader + Count * size];
             BitConverter.GetBytes(StateMagic).CopyTo(bytes, 0);
@@ -1186,6 +1208,8 @@ namespace Loam
                 return false;
             }
 
+            Wait();
+            _begun = 0f; // (a step of the grains that are dropped)
             NativeArray<SoilParticle>.Copy(grains, _particles, count);
             grains.Dispose();
             Count = count;
@@ -1200,13 +1224,41 @@ namespace Loam
 
         // ------------------------------------------------------------------ stepping
 
-        public NativeQueue<ParticleImpact> Impacts => _impacts;
+        /// <summary>Grains that hit the ground hard, for the host to take out (dust, sounds). While a step runs asking for them waits for it.</summary>
+        public NativeQueue<ParticleImpact> Impacts
+        {
+            get
+            {
+                Wait();
+                return _impacts;
+            }
+        }
 
         /// <summary>Advances <paramref name="dt"/> seconds. Fills <see cref="Deposits"/>, <see cref="Impacts"/>, <see cref="Instances"/>.</summary>
         public void Step(float dt, float3 homingTarget, bool hasHomingTarget)
         {
+            BeginStep(dt, homingTarget, hasHomingTarget);
+            EndStep();
+        }
+
+        private JobHandle _running;
+        private float _begun;
+
+        /// <summary>Whether a step has been begun (<see cref="BeginStep"/>) and not ended.</summary>
+        public bool Stepping => _begun > 0f;
+
+        /// <summary>
+        /// The first half of a <see cref="Step"/>: the grains start to move on the worker threads, and this returns at once. A host that begins the next
+        /// step when its frame's work is done, and ends it (<see cref="EndStep"/>) at the start of the next frame, has the workers do it while the frame is
+        /// drawn: of the milliseconds a big blast's grains take, a few tenths are left to the main thread.
+        /// <para>Till then the workers read the ground: before the grid is written (dug, poured on, meshed, a tick of <see cref="SoilSimulation"/>) call
+        /// <see cref="Wait"/>. What is asked of this solver waits by itself, and grains added meanwhile move from the next step on.</para>
+        /// </summary>
+        public void BeginStep(float dt, float3 homingTarget, bool hasHomingTarget)
+        {
+            if (Stepping) EndStep(); // (one nobody ended: what came to rest in it is handed over with this one's)
+            else _deposits.Clear();
             SyncSolids();
-            _deposits.Clear();
             // A step of no time (a host on pause hands on a frame time of 0) changes nothing: the grains' speeds are
             // their moves over the time, and over no time they are not numbers.
             if (!(dt > 0f)) return;
@@ -1228,18 +1280,20 @@ namespace Loam
             _capsuleWas = new float4(CapsuleA, CapsuleRadius > 0f ? 1f : 0f);
             var capsule = new Capsule { A = CapsuleA, B = CapsuleB, Radius = CapsuleRadius, Move = capsuleMove };
 
+            var handle = default(JobHandle);
             for (var s = 0; s < substeps; s++)
             {
                 var last = s == substeps - 1;
-                var handle = new PredictJob
+                // (The hash's counts are cleared as the grains move: nothing reads them until they are counted anew.)
+                var clearing = new ClearCountsJob { CellCount = _cellCount }.Schedule(TableSize / ClearCountsJob.Part, 1, handle);
+                handle = new PredictJob
                 {
                     Particles = _particles, Field = field, Friction = _friction, BreakSpeed = _breakSpeed, Dt = h, Restitution = Restitution, GroundSeen = _groundSeen,
                     HomingTarget = homingTarget, HasHomingTarget = hasHomingTarget, Impacts = _impacts.AsParallelWriter(),
                     Trickle = _trickle.AsParallelWriter(), Last = last, GiveOver = GiveOver, First = s == 0, Lying = _lying, ClearSeen = _clearSeen,
                     CellOfGrain = _cellOfGrain,
-                }.Schedule(Count, LookBatch);
-                // (The hash's counts are cleared as the grains move: nothing reads them until they are counted anew.)
-                handle = JobHandle.CombineDependencies(handle, new ClearCountsJob { CellCount = _cellCount }.Schedule(TableSize / ClearCountsJob.Part, 1));
+                }.Schedule(Count, LookBatch, handle);
+                handle = JobHandle.CombineDependencies(handle, clearing);
                 handle = new HashJob { CellOfGrain = _cellOfGrain, Count = Count, CellStart = _cellStart, CellCount = _cellCount, Sorted = _sorted, Hashed = _hashed }.Schedule(handle);
                 for (var it = 0; it < math.max(1, Iterations); it++)
                 {
@@ -1261,9 +1315,33 @@ namespace Loam
                     Absorb = _absorb.AsParallelWriter(), Last = last, Solids = _solids, SolidCount = _solidCount,
                     CellStart = _cellStart, Sorted = _sorted, Near = _near, Rows = _rows,
                 }.Schedule(Count, LookBatch, handle);
-                handle.Complete();
             }
 
+            _running = handle;
+            _begun = dt;
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        /// <summary>
+        /// Waits until the workers are done with the step that was begun: from then on the grid may be written. The step still has to be ended
+        /// (<see cref="EndStep"/>). Costs nothing when none is running.
+        /// </summary>
+        public void Wait()
+        {
+            if (_begun > 0f) _running.Complete();
+        }
+
+        /// <summary>
+        /// The other half of a step that was begun: what came to rest goes into the ground, lumps that took a blow break, the grains are counted and told
+        /// to the renderer. Fills <see cref="Deposits"/> and <see cref="Instances"/>. Nothing when none was begun.
+        /// </summary>
+        /// <param name="ahead">Where grains in flight are drawn: as many seconds on from where the step has brought them (or back, less than 0). A step
+        /// begun before its frame was long knew only what the last one took: with the difference given here they move as evenly as in a <see cref="Step"/>.</param>
+        public void EndStep(float ahead = 0f)
+        {
+            if (!Stepping) return;
+            Wait();
+            _begun = 0f;
 
             // Ground handed over this step by the grains going into the ground (a little each, see PredictJob).
             if (!_trickle.IsEmpty()) new DrainJob { Queue = _trickle, Into = _deposits }.Run();
@@ -1318,7 +1396,23 @@ namespace Loam
             Count = (int)_stats[6];
 
             Compact();
-            if (Count > 0) new InstanceJob { Particles = _particles, Instances = Instances }.Schedule(Count, 512).Complete();
+            Place(0, ahead);
+        }
+
+        /// <summary>
+        /// Tells the renderer where the grains from number <paramref name="from"/> on are now (<see cref="Instances"/>): the ones added since the last
+        /// step, which it would know of only after their first. Or all of them once more, those in flight drawn <paramref name="ahead"/> seconds on
+        /// (see <see cref="EndStep"/>).
+        /// </summary>
+        public void Place(int from = 0, float ahead = 0f)
+        {
+            Wait();
+            from = math.max(from, 0);
+            if (from >= Count) return;
+            new InstanceJob
+            {
+                Particles = _particles, Instances = Instances, From = from, Ahead = ahead, PerSecond = _substep > 0f ? 1f / _substep : 0f,
+            }.Schedule(Count - from, 512).Complete();
         }
 
         private DensityField Field()
@@ -1495,6 +1589,7 @@ namespace Loam
         /// <summary>Grain <paramref name="i"/> is on its way out: being drawn away rather than lying or flying as ground.</summary>
         public bool IsLeaving(int i)
         {
+            Wait();
             var p = _particles[i];
             if (p.Dead != 0) return false;
             if ((p.Kind != Settle && p.Kind != Spray) || (p.Flags & FlagLanded) == 0) return false;
@@ -1809,6 +1904,8 @@ namespace Loam
 
         public void Dispose()
         {
+            Wait();
+            _begun = 0f;
             if (_particles.IsCreated) _particles.Dispose();
             if (_delta.IsCreated) _delta.Dispose();
             if (_stab.IsCreated) _stab.Dispose();
@@ -1831,6 +1928,7 @@ namespace Loam
             if (_left.IsCreated) _left.Dispose();
             if (_trickle.IsCreated) _trickle.Dispose();
             if (Instances.IsCreated) Instances.Dispose();
+            Instances = default; // (a property hands out a copy: disposing it does not clear this one, and a second Dispose threw)
             if (_breakSpeed.IsCreated) _breakSpeed.Dispose();
             if (_stats.IsCreated) _stats.Dispose();
             if (_emit.IsCreated) _emit.Dispose();
@@ -4013,13 +4111,21 @@ namespace Loam
         private unsafe struct InstanceJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<SoilParticle> Particles;
-            [WriteOnly] public NativeArray<GrainInstance> Instances;
+            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<GrainInstance> Instances;
+            /// <summary>The first grain told.</summary>
+            public int From;
+            /// <summary>Grains in flight are drawn so far on (s): see <see cref="EndStep"/>. And one over the time of a substep, the last move of a grain drawn in.</summary>
+            public float Ahead, PerSecond;
 
-            public void Execute(int i)
+            public void Execute(int k)
             {
                 {
+                    var i = From + k;
                     ref readonly var p = ref ((SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles))[i];
                     Draw(in p, out var position, out var scale, out var wet, out var melt, out _);
+                    // (Not what lies: going into the ground it is drawn on it, and asleep it stays.)
+                    if (Ahead != 0f && melt == 0u && (p.Flags & FlagAsleep) == 0)
+                        position += Ahead * (p.Kind == Homing && p.Age >= 0f ? (p.Position - p.Previous) * PerSecond : p.Velocity);
                     var h = math.f32tof16(p.Rotation.value);
                     var seed = (uint)p.Seed;
 

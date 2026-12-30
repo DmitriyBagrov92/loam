@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.1
+
+Thousands of grains in flight hardly hold a frame up: their step can run on the workers while the frame is drawn.
+
+### Added
+
+- **A step in two halves** (`GranularSolver.BeginStep`, `EndStep`): the first starts the jobs and returns at once, the second
+  waits for what is left of them. The same step to the last bit; `Step` is the two of them, one after the other.
+  What is asked of the solver in between waits by itself, or, if it changes grains, ends the step first: no ground is
+  lost by it. Only a host that writes the grid itself has to call `Wait` before.
+- `EndStep(ahead)`: what flies is drawn that many seconds farther on, for a step that was begun before its frame's length
+  was known. `Place` tells the renderer of grains added since the last step, before their first.
+
+### Faster
+
+- 16,000 grains in flight hold the calling thread up for 0.09 ms a step in two halves, 1.23 ms at once (`Step`, no slower than in
+  0.4.0: 1.29 ms). In a game with a blast every two seconds: 1.3 ms a frame instead of 4.5.
+
+### Fixed
+
+- `GranularSolver.Dispose` may be called twice.
+
 ## 0.4.0
 
 Dug ground without the squares: drawn finer than it is touched, with a relief of its own kind of ground, lit by the shape

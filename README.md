@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.4.0-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.1-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-392%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-441%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -99,7 +99,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.4.0
+https://github.com/DmitriyBagrov92/loam.git#v0.4.1
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -107,12 +107,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.0"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.1"
   }
 }
 ```
 
-Pin a tag (`#v0.4.0`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.4.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -204,6 +204,24 @@ and the impact speed that breaks one (cohesive materials hold better). `EmitVolu
 grains; `AddLump` adds one directly. A lump splits in two at the breaking speed and into single grains at twice that;
 the pieces share its ground exactly. Lumps fall apart in water or when pushed by a body; rubble never lumps.
 
+`Step` moves the grains and waits for the workers that move them. A host with something else to do meanwhile — drawing the
+frame — takes the step in two halves, and thousands of grains hardly hold it up:
+
+```csharp
+private void LateUpdate() => _grains.BeginStep(Time.deltaTime, default, false); // last of all: starts it, returns at once
+
+private void Update()                                                          // first of all
+{
+    _grains.EndStep();
+    // … _grains.Deposits into the grid, _grains.Impacts into dust and sounds, as after a Step
+}
+```
+
+It is the same step to the last bit. Until `EndStep` the workers read the ground: call `Wait` before the grid is written. What
+is asked of the solver itself waits by itself, and grains added meanwhile move from the next step on. A step begun before its
+frame is as long as the last one was: `EndStep(ahead)` draws what flies those few milliseconds farther on, so it moves evenly
+in uneven frames. `Place` tells the renderer of grains added since the last step, before their first.
+
 ### Bound ground and crust
 
 `VoxelEditor.SetStable` binds ground (`GroundFlags.Stable`): glue, a sprayed binder. Bound ground is rigid — the soil
@@ -292,7 +310,7 @@ directional light and a camera.
 | `TerrainRefineJob`, `GroundRelief`, `ReliefTable` | Dug ground drawn finer than it is touched, with a relief by its kind. |
 | `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `DepositAtRepose`, `SetStable`. |
 | `SoilSimulation` | Slumping and sliding; ground under lying grains held; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
-| `GranularSolver`, `ClumpSettings` | Grains and lumps; `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
+| `GranularSolver`, `ClumpSettings` | Grains and lumps; `Step`, or `BeginStep` and `EndStep` with a frame drawn in between; `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
 | `SolidBox` | A box in the field that is not ground: grains land on it, ride its moving top, are squeezed out from under it. |
 | `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`, `DepositsAtRepose`, `GrainsHoldGround`. |
 | `IslandFinder` | Ground cut off from the rest after an edit; crust standing free cracked off (`Cracked`). |
@@ -301,6 +319,21 @@ directional light and a camera.
 | `GrainView` + `Loam/Grain` | Instanced grains coloured by material, flattened as they go in. |
 
 ## Performance
+
+0.4.1: how long a step holds up the thread that asks for it, at once and in two halves with 6 ms of other work in between
+(in the Editor: Burst, safety checks off; medians of 160 steps, by turns):
+
+| Grains | `Step` | `BeginStep` … `EndStep` | |
+|---|---:|---:|---:|
+| 8,000 in flight | 0.71 ms | 0.07 ms | ×0.10 |
+| 16,000 in flight | 1.23 ms | 0.09 ms | ×0.07 |
+| 32,000 in flight | 2.16 ms | 0.15 ms | ×0.07 |
+| 16,000 settling | 1.11 ms | 0.11 ms | ×0.10 |
+
+`Step` itself is no slower than in 0.4.0, measured the same way (0.75, 1.29, 2.22 and 1.20 ms there). In a game — a blast every two
+seconds, 12,000 grains, the workers busy with much else — the grains held each frame up for 4.5 ms, and now for 1.3.
+
+### 0.4.0 against 0.3.5
 
 0.4.0 against 0.3.5, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians of 60):
 
@@ -356,13 +389,15 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-392 EditMode tests in `Tests/Editor`, covering:
+441 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
   settled ground stays put when woken again (`RestTests`).
 - **Lumps** (`ClumpTests`) — one body in flight; breaking by impact speed; soft landings; share and size from the
   settings; exact mass conservation; no tunnelling through ground or walls; full pools, water, bodies, ground dug away.
+- **Two halves of a step** (`StepAheadTests`) — the same step to the last bit; whatever is asked, added, dug, saved or put back
+  between them loses no ground; what flies is drawn at the frame's own time.
 - **Smooth settling** (`SettlingSmoothTests`) — every clod tracked by identity after blasts and poured loads: no hops,
   jerks, swelling back or sudden turns, including when the host's surface normal swings every frame.
 - **Buried grains** (`BuriedGrainTests`) — a grain the ground slid over lifts a thin cover over it, and from under a tall
