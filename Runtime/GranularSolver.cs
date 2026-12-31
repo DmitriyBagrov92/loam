@@ -44,14 +44,17 @@ namespace Loam
         public float Blow;
         /// <summary>
         /// A settling grain: the seconds of going flat it had done before it last lost the ground it lay on. It stays as
-        /// flat as it had gone while it falls, and goes on from there where it lands.
+        /// flat as it had gone while it falls, and goes on from there where it lands. A crumb does the same.
+        /// <para>Any other grain in flight: 1 and how far it is from the ground at least (m), once it has made a step; 0 before. So far it may be drawn
+        /// on (<see cref="GranularSolver.EndStep"/>).</para>
         /// </summary>
         public float Flat;
         /// <summary>
-        /// A grain going into the ground: the point of the ground it is drawn on and the normal it is drawn along. They
+        /// A grain or a crumb going into the ground: the point of the ground it is drawn on and the normal it is drawn along. They
         /// follow <see cref="To"/> and <see cref="Normal"/> — what the host says of the ground as it draws it, or the
         /// density — smoothly: a mesh being rebuilt and eased under a clod hands it a new triangle, tilted by tens of
         /// degrees, from frame to frame, and the clod drawn straight on it shook.
+        /// <para>A grain in flight: <c>DrawnTo</c> is where its last step began (<see cref="Previous"/>: where the last part of it did).</para>
         /// </summary>
         public float3 DrawnTo, DrawnNormal;
     }
@@ -477,8 +480,14 @@ namespace Loam
             }
         }
 
-        /// <summary>Render data written by the last <see cref="Step"/> (first <see cref="Count"/> entries).</summary>
+        /// <summary>Render data written by the last <see cref="Step"/> (the first <see cref="Placed"/> entries).</summary>
         public NativeArray<GrainInstance> Instances { get; private set; }
+        /// <summary>
+        /// How many of the grains <see cref="Instances"/> tells of, from the first on. Those added since the last step are not among them: at their numbers
+        /// stands what was drawn there last, a grain long gone. <c>Place(Placed)</c> tells of them too.
+        /// </summary>
+        public int Placed { get; private set; }
+        private float _aheadWas; // (how far on those in flight were drawn last)
         /// <summary>Ground that came to rest this step (apply to the grid, then it is cleared on the next step).</summary>
         public NativeList<ParticleDeposit> Deposits => _deposits;
 
@@ -910,6 +919,7 @@ namespace Loam
         /// <see cref="SoilSimulation"/> counts them). Returns whether any grain lies anywhere.
         /// </summary>
         private float _substep;
+        private int _substeps = 1;
 
         /// <summary>The bits of <see cref="SoilParticle.Variant"/> that hold the shape class; the piece is over them.</summary>
         public const int ClassBits = 2, ClassMask = (1 << ClassBits) - 1;
@@ -1012,6 +1022,7 @@ namespace Loam
             }
 
             Count = 0;
+            Placed = 0;
             MassCount = 0;
             UnitsInFlight = 0;
         }
@@ -1020,6 +1031,7 @@ namespace Loam
         public void AbsorbWithin(Vector3 center, float radius)
         {
             EndStep(); // (it tells grains by their places in the list, which this closes up)
+            var before = Count;
             var r2 = radius * radius;
             for (var i = 0; i < Count; i++)
             {
@@ -1031,6 +1043,9 @@ namespace Loam
             }
 
             Compact();
+            // (Those left have other numbers now. Not told of it, the renderer drew the ones taken for a frame more, and left out as many of the others: at every
+            // scoop beside a heap some of its clods blinked.)
+            if (Count != before) Place(0, _aheadWas);
         }
 
         /// <summary>
@@ -1203,9 +1218,17 @@ namespace Loam
                            && math.isfinite(g.Age) && math.isfinite(g.Life) && math.isfinite(g.Rest) && math.isfinite(g.Slept)
                            && math.isfinite(g.AbsorbAt) && math.isfinite(g.Bounce) && math.isfinite(g.Blow) && math.isfinite(g.Flat)
                            && math.all(math.isfinite(g.DrawnTo)) && math.all(math.isfinite(g.DrawnNormal));
-                if (fine) continue;
-                grains.Dispose();
-                return false;
+                if (!fine)
+                {
+                    grains.Dispose();
+                    return false;
+                }
+
+                // (A state of a version before 0.4.2 does not say where a crumb that goes into the ground is drawn: where it lies.)
+                if (g.Kind != Spray || (g.Flags & FlagLanded) == 0 || math.lengthsq(g.DrawnNormal) > 0.5f) continue;
+                g.DrawnNormal = FaceUp(math.normalizesafe(g.Normal, new float3(0, 1, 0)));
+                g.DrawnTo = (g.Flags & FlagHasTo) != 0 ? g.To : g.Position - g.DrawnNormal * g.Radius;
+                grains[i] = g;
             }
 
             Wait();
@@ -1219,6 +1242,7 @@ namespace Loam
             while (_trickle.TryDequeue(out _)) { }
             while (_impacts.TryDequeue(out _)) { }
             Compact(); // (counts the grains and the lumps; nothing is dead in a saved state)
+            Placed = 0; // (what the renderer was told of are the grains that were dropped)
             return true;
         }
 
@@ -1272,6 +1296,7 @@ namespace Loam
             var substeps = math.max(1, Substeps);
             var h = dt / substeps;
             _substep = h;
+            _substeps = substeps;
             var field = Field();
             // (How the capsule moved since the last step, a substep's share: one put somewhere new — the robot teleported,
             // or just come — moved not at all.)
@@ -1335,8 +1360,10 @@ namespace Loam
         /// The other half of a step that was begun: what came to rest goes into the ground, lumps that took a blow break, the grains are counted and told
         /// to the renderer. Fills <see cref="Deposits"/> and <see cref="Instances"/>. Nothing when none was begun.
         /// </summary>
-        /// <param name="ahead">Where grains in flight are drawn: as many seconds on from where the step has brought them (or back, less than 0). A step
-        /// begun before its frame was long knew only what the last one took: with the difference given here they move as evenly as in a <see cref="Step"/>.</param>
+        /// <param name="ahead">Where grains in flight are drawn: as many seconds on from where the step has brought them, or back, less than 0. A step is
+        /// begun before its frame's length is known: with the difference given here they move as evenly as in a <see cref="Step"/>. Back they are drawn on the
+        /// way they really went. On, by their speed — no farther than the ground is from them, but it knows nothing of what else they are about to hit: so
+        /// have a step reach a little too far (as far as the longest of the last frames was long) rather than fall short.</param>
         public void EndStep(float ahead = 0f)
         {
             if (!Stepping) return;
@@ -1408,10 +1435,13 @@ namespace Loam
         {
             Wait();
             from = math.max(from, 0);
+            if (from == 0) _aheadWas = ahead;
+            if (from <= Placed) Placed = Count;
             if (from >= Count) return;
             new InstanceJob
             {
                 Particles = _particles, Instances = Instances, From = from, Ahead = ahead, PerSecond = _substep > 0f ? 1f / _substep : 0f,
+                Earlier = _substeps - 1,
             }.Schedule(Count - from, 512).Complete();
         }
 
@@ -1686,6 +1716,13 @@ namespace Loam
         private static bool Touchable(in SoilParticle p) =>
             p.Dead == 0 && (p.Flags & FlagNoContacts) == 0 && (p.Kind == Mass || (p.Kind == Settle && (p.Flags & FlagLanded) != 0));
 
+        /// <summary>A grain or a crumb that was going flat when the ground went from under it, and falls.</summary>
+        private static bool FallsFlat(in SoilParticle p) =>
+            p.Flat > 0f && (p.Flags & FlagLanded) == 0 && (p.Kind == Settle || (p.Kind == Spray && p.Flat < 1f));
+
+        /// <summary>What <see cref="SoilParticle.Flat"/> says of a grain in flight after a step: that it has a way behind it, and how far the ground is (m).</summary>
+        private static float OnItsWay(float clearance) => 1f + math.min(clearance, 1000f);
+
         /// <summary>Seconds since a settling grain or a crumb came to lie on the ground.</summary>
         private static float SinceLanded(in SoilParticle p) => p.Kind == Settle ? p.Age : SettleSeconds - (p.Life - p.Age);
 
@@ -1694,7 +1731,7 @@ namespace Loam
         {
             var landed = (p.Flags & FlagLanded) != 0;
             if (p.Kind == Settle) return p.Flat + (landed ? p.Age : 0f);
-            return landed ? SinceLanded(p) : 0f;
+            return landed ? SinceLanded(p) : FallsFlat(p) ? p.Flat : 0f;
         }
 
         /// <summary>
@@ -1755,7 +1792,7 @@ namespace Loam
             }
 
             melt = 0u;
-            var going = landed || (p.Kind == Settle && p.Flat > 0f);
+            var going = landed || FallsFlat(p);
             if (going)
             {
                 // Going into the ground. It keeps its size: first it comes down onto the ground as it is drawn
@@ -1769,21 +1806,10 @@ namespace Loam
                 var reach = scale * MeshRadius;
                 var down = math.saturate(flat / DropSeconds);
                 var start = p.Position - new float3(0, shift, 0);
-                float3 n, rest;
-                if (p.Kind == Settle)
-                {
-                    // On the ground it is drawn on, along the normal it is drawn along: both follow the ground smoothly.
-                    n = math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0));
-                    rest = p.DrawnTo + n * (reach * GrainInstance.Thickness(melted) * SettleBed - 0.004f * melted);
-                }
-                else
-                {
-                    // A crumb: straight on what it is told, or on the density.
-                    n = FaceUp(math.normalizesafe(p.Normal, new float3(0, 1, 0)));
-                    var surface = (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - n * p.Radius;
-                    rest = surface + n * (reach * GrainInstance.Thickness(melted) * SettleBed - 0.004f * melted);
-                }
-
+                // On the ground it is drawn on, along the normal it is drawn along: both follow the ground smoothly. (Crumbs were drawn straight on what the host
+                // said, another face of the ground every time it was redrawn: they jumped by twice their size at every scoop.)
+                var n = math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0));
+                var rest = p.DrawnTo + n * (reach * GrainInstance.Thickness(melted) * SettleBed - 0.004f * melted);
                 rest.y = math.min(rest.y, start.y); // (it comes down onto the ground: never up, on however steep a slope)
                 position = math.lerp(start, rest, down * down); // falls the last centimetres, speeding up
                 wet = (uint)(p.Wet * (1f - melted));
@@ -3112,6 +3138,7 @@ namespace Loam
 
                 p.Previous = p.Position;
                 p.Flags &= unchecked((byte)~FlagContact);
+                if (First && (p.Kind != Spray || ((p.Flags & FlagLanded) == 0 && !FallsFlat(p)))) p.DrawnTo = p.Position; // (its way starts here: between two steps it is drawn on it)
 
                 if (p.Kind == Homing)
                 {
@@ -3159,6 +3186,7 @@ namespace Loam
                     var spin = p.Spin * Dt * (1f + 2f * t);
                     p.Rotation = math.normalize(math.mul(p.Rotation, quaternion.Euler(spin)));
                     if (t >= 1f) p.Dead = 1;
+                    if (Last) p.Flat = OnItsWay(float.MaxValue); // (into the intake it flies through whatever is in between)
                     Particles[i] = p;
                     return;
                 }
@@ -3186,13 +3214,19 @@ namespace Loam
                 var steps = math.clamp((int)math.ceil(dist / (Field.VoxelSize * 0.4f)), 1, 16);
                 var stepMove = move / steps;
                 var clearSeen = ClearSeen[i];
+                var clearance = 0f;
                 for (var k = 0; k < steps; k++)
                 {
                     p.Position += stepMove;
                     var pen = Field.Penetration(p.Position, p.Radius, out var n, out var clear, ref clearSeen);
                     if (pen <= 0f)
                     {
-                        if (k == steps - 1) GroundSeen[i] = new float4(p.Position, clear);
+                        if (k == steps - 1)
+                        {
+                            clearance = clear;
+                            GroundSeen[i] = new float4(p.Position, clear);
+                        }
+
                         continue;
                     }
 
@@ -3224,6 +3258,22 @@ namespace Loam
                 }
 
                 ClearSeen[i] = clearSeen;
+                if (p.Kind == Homing)
+                {
+                    // A piece heaved up touches no other grain and no body: its substep ends here, and its speed is told from the way it went, as every other
+                    // grain's is (FinishJob). Left as gravity had made it, a piece that lay on the ground went on falling, 5 m/s after half a second, without
+                    // getting anywhere: drawn on by that it was thrown four centimetres to and fro as frames were long or short, and it shot down when the ground
+                    // was dug from under it.
+                    p.Velocity = (p.Position - p.Previous) / Dt;
+                    if (p.Bounce > 0f)
+                    {
+                        p.Velocity += p.Normal * p.Bounce;
+                        p.Bounce = 0f;
+                    }
+
+                    if (Last) p.Flat = OnItsWay(clearance);
+                }
+
                 Particles[i] = p;
             }
         }
@@ -3857,6 +3907,7 @@ namespace Loam
                 // rest timer kept restarting and it hovered awake until the end of its life instead of settling.
                 // (Out of the ground and out of the boxes it is where it was when the ground was looked at: moved, it touches.)
                 var contact = (p.Flags & FlagContact) != 0 || clearance < ContactSkin;
+                if (Last && !FallsFlat(p)) p.Flat = OnItsWay(pen > 0f ? 0f : clearance);
                 // A grain still fidgeting after a few seconds (perched on a heap's edge) is allowed to settle anyway.
                 var still = 0.2f + 0.25f * math.max(0f, p.Age - 2.5f);
                 if (contact && math.lengthsq(p.Velocity) < still * still) p.Rest += Dt;
@@ -3870,20 +3921,40 @@ namespace Loam
                     // (A crumb sinking in water falls apart there once its time is up: it is not waited for on the bottom.)
                     if (!landed && (p.Rest > 0.1f || p.Age >= p.Life + FallSeconds || (p.Age >= p.Life && Field.InLiquid(p.Position))))
                     {
+                        // (One that had begun to go flat goes on from there, along the normal it is drawn along: it turns to the new ground slowly.)
+                        var gone = GoneFlat(p);
                         p.Flags |= FlagLanded;
-                        p.Life = p.Age + SettleSeconds;
+                        p.Life = p.Age + SettleSeconds - gone;
+                        if (gone <= 0f) p.DrawnNormal = FaceUp(math.normalizesafe(p.Normal, new float3(0, 1, 0)));
+                        p.DrawnTo = p.Position - math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0)) * p.Radius;
                         landed = true;
                     }
 
                     if (landed && !contact && Field.Penetration(p.Position, p.Radius + 0.12f, out _) <= 0f)
                     {
-                        // What it lay on has gone: a crumb in flight again, drawn away only once it has come down anew.
+                        // What it lay on has gone: a crumb in flight again, from where it was drawn and as flat as it had gone, and drawn away only
+                        // once it has come down anew. (It was drawn whole again: crumbs nearly gone were back at every scoop.)
+                        Draw(in p, out var drawn, out var drawnScale, out _, out _, out var shift);
+                        p.Flat = math.clamp(GoneFlat(p), 1e-4f, 0.999f);
                         p.Flags &= unchecked((byte)~(FlagLanded | FlagHasTo));
+                        p.Position = drawn - GoingOffset(p, drawnScale, shift, p.Flat);
+                        p.Previous = p.Position;
                         p.Life = p.Age + 0.5f;
                         landed = false;
                     }
 
-                    if (landed && p.Age >= p.Life) p.Dead = 1;
+                    if (landed)
+                    {
+                        // What it is drawn on follows the ground — the host's, or the density's — as a settling grain's does.
+                        var face = FaceUp(math.normalizesafe(p.Normal, new float3(0, 1, 0)));
+                        p.DrawnTo = FollowGround(p.DrawnTo, (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - face * p.Radius, Dt);
+                        p.DrawnNormal = TurnToward(math.normalizesafe(p.DrawnNormal, face), face, NormalTurn * Dt);
+                        if (p.Age >= p.Life) p.Dead = 1;
+                    }
+                    else if (FallsFlat(p))
+                    {
+                        p.DrawnTo = p.Position - math.normalizesafe(p.DrawnNormal, new float3(0, 1, 0)) * p.Radius; // (drawn where it falls)
+                    }
                 }
                 else if (Last && swallowed)
                 {
@@ -4114,8 +4185,32 @@ namespace Loam
             [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<GrainInstance> Instances;
             /// <summary>The first grain told.</summary>
             public int From;
-            /// <summary>Grains in flight are drawn so far on (s): see <see cref="EndStep"/>. And one over the time of a substep, the last move of a grain drawn in.</summary>
+            /// <summary>Grains in flight are drawn so far on (s; back, less than 0): see <see cref="EndStep"/>. And one over the time of a substep.</summary>
             public float Ahead, PerSecond;
+            /// <summary>The substeps the last step had before its last one.</summary>
+            public int Earlier;
+
+            /// <summary>
+            /// From where the step has brought a grain to where it is <see cref="Ahead"/> seconds from then. Before the step's end: on the way it really went,
+            /// so it is never seen where it has not been. After it: on by its speed, but no farther than the ground is from it. What lies does not move.
+            /// </summary>
+            private float3 Moved(in SoilParticle p)
+            {
+                if ((p.Flags & (FlagAsleep | FlagLanded)) != 0) return float3.zero;
+                if (p.Kind == Settle || FallsFlat(p)) return Ahead < 0f ? p.Velocity * Ahead : float3.zero; // (nobody has looked how far the ground is)
+                if (p.Flat < 1f) return float3.zero; // (new: it has no way behind it yet)
+                if (Ahead < 0f)
+                {
+                    var back = -Ahead * PerSecond;
+                    return back <= 1f ? (p.Previous - p.Position) * back
+                        : math.lerp(p.Previous, p.DrawnTo, math.min((back - 1f) / math.max(Earlier, 1), 1f)) - p.Position;
+                }
+
+                var way = (p.Kind == Homing && p.Age >= 0f ? (p.Position - p.Previous) * PerSecond : p.Velocity) * Ahead;
+                var far = math.length(way);
+                var free = p.Flat - 1f;
+                return far <= free ? way : way * (free / far);
+            }
 
             public void Execute(int k)
             {
@@ -4123,9 +4218,7 @@ namespace Loam
                     var i = From + k;
                     ref readonly var p = ref ((SoilParticle*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(Particles))[i];
                     Draw(in p, out var position, out var scale, out var wet, out var melt, out _);
-                    // (Not what lies: going into the ground it is drawn on it, and asleep it stays.)
-                    if (Ahead != 0f && melt == 0u && (p.Flags & FlagAsleep) == 0)
-                        position += Ahead * (p.Kind == Homing && p.Age >= 0f ? (p.Position - p.Previous) * PerSecond : p.Velocity);
+                    if (Ahead != 0f) position += Moved(in p);
                     var h = math.f32tof16(p.Rotation.value);
                     var seed = (uint)p.Seed;
 

@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.4.1-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.2-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-441%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-538%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -99,7 +99,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.4.1
+https://github.com/DmitriyBagrov92/loam.git#v0.4.2
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -107,12 +107,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.1"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.2"
   }
 }
 ```
 
-Pin a tag (`#v0.4.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.4.2`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -208,19 +208,34 @@ the pieces share its ground exactly. Lumps fall apart in water or when pushed by
 frame — takes the step in two halves, and thousands of grains hardly hold it up:
 
 ```csharp
-private void LateUpdate() => _grains.BeginStep(Time.deltaTime, default, false); // last of all: starts it, returns at once
+private readonly StepReach _reach = new StepReach();
+private float _ahead; // so far the grains' time is ahead of the game's (s)
 
-private void Update()                                                          // first of all
+private void LateUpdate() // last of all: starts the next frame's step, returns at once
 {
-    _grains.EndStep();
+    var step = Mathf.Min(_reach.Next(Time.deltaTime, _ahead), 1f / 30f);
+    if (step <= 0f) return;
+    _ahead += step;
+    _grains.BeginStep(step, default, false);
+}
+
+private void Update() // first of all
+{
+    _ahead = Mathf.Max(_ahead - Time.deltaTime, -1f / 30f); // (under 30 frames a second the grains are slower, not wrong)
+    if (_grains.Stepping) _grains.EndStep(-_ahead);
+    else _grains.Place(0, -_ahead);
     // … _grains.Deposits into the grid, _grains.Impacts into dust and sounds, as after a Step
 }
 ```
 
 It is the same step to the last bit. Until `EndStep` the workers read the ground: call `Wait` before the grid is written. What
-is asked of the solver itself waits by itself, and grains added meanwhile move from the next step on. A step begun before its
-frame is as long as the last one was: `EndStep(ahead)` draws what flies those few milliseconds farther on, so it moves evenly
-in uneven frames. `Place` tells the renderer of grains added since the last step, before their first.
+is asked of the solver itself waits by itself, and grains added meanwhile move from the next step on.
+
+Nobody knows yet how long the frame will be that such a step is for. `StepReach` has it reach as far as that may be, and
+`EndStep` draws what flies where it was at the frame's time, on the way it went. Where a step falls short all the same, what
+flies is drawn on by its speed, no farther than the ground is from it. So it moves evenly in uneven frames, and what lies does
+not move. Grains added or taken since the last step: `Placed` says of how many the renderer knows, `Place(Placed)` tells it of
+the rest.
 
 ### Bound ground and crust
 
@@ -310,7 +325,7 @@ directional light and a camera.
 | `TerrainRefineJob`, `GroundRelief`, `ReliefTable` | Dug ground drawn finer than it is touched, with a relief by its kind. |
 | `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `DepositAtRepose`, `SetStable`. |
 | `SoilSimulation` | Slumping and sliding; ground under lying grains held; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
-| `GranularSolver`, `ClumpSettings` | Grains and lumps; `Step`, or `BeginStep` and `EndStep` with a frame drawn in between; `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
+| `GranularSolver`, `ClumpSettings`, `StepReach` | Grains and lumps; `Step`, or `BeginStep` and `EndStep` with a frame drawn in between (`StepReach`: how long that step is); `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
 | `SolidBox` | A box in the field that is not ground: grains land on it, ride its moving top, are squeezed out from under it. |
 | `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`, `DepositsAtRepose`, `GrainsHoldGround`. |
 | `IslandFinder` | Ground cut off from the rest after an edit; crust standing free cracked off (`Cracked`). |
@@ -320,7 +335,20 @@ directional light and a camera.
 
 ## Performance
 
-0.4.1: how long a step holds up the thread that asks for it, at once and in two halves with 6 ms of other work in between
+0.4.2 against 0.4.1, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians of 240 steps at once
+and of 96 in two halves with 5 ms of other work in between):
+
+| Grains | `Step`, 0.4.1 | 0.4.2 | In two halves, 0.4.1 | 0.4.2 |
+|---|---:|---:|---:|---:|
+| 8,000 in flight | 0.59 ms | 0.60 ms | 0.052 ms | 0.053 ms |
+| 16,000 in flight | 0.96 ms | 0.96 ms | 0.079 ms | 0.080 ms |
+| 32,000 in flight | 1.71 ms | 1.74 ms | 0.137 ms | 0.138 ms |
+| 16,000 settling | 0.92 ms | 0.91 ms | 0.116 ms | 0.118 ms |
+| 2,000 crumbs going in | 0.23 ms | 0.23 ms | 0.029 ms | 0.030 ms |
+
+### 0.4.1: a step in two halves
+
+How long a step holds up the thread that asks for it, at once and in two halves with 6 ms of other work in between
 (in the Editor: Burst, safety checks off; medians of 160 steps, by turns):
 
 | Grains | `Step` | `BeginStep` … `EndStep` | |
@@ -389,7 +417,7 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-441 EditMode tests in `Tests/Editor`, covering:
+538 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -398,6 +426,9 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
   settings; exact mass conservation; no tunnelling through ground or walls; full pools, water, bodies, ground dug away.
 - **Two halves of a step** (`StepAheadTests`) — the same step to the last bit; whatever is asked, added, dug, saved or put back
   between them loses no ground; what flies is drawn at the frame's own time.
+- **What lies is drawn still** (`LyingStillTests`, `StepReachTests`) — in even and uneven frames: levered-out pieces, crumbs
+  and settling clods do not move while they lie; what flies, bounces and lands is drawn on the way it went and never in the
+  ground; no grain is drawn as another after a scoop; how far ahead a step has to reach.
 - **Smooth settling** (`SettlingSmoothTests`) — every clod tracked by identity after blasts and poured loads: no hops,
   jerks, swelling back or sudden turns, including when the host's surface normal swings every frame.
 - **Buried grains** (`BuriedGrainTests`) — a grain the ground slid over lifts a thin cover over it, and from under a tall

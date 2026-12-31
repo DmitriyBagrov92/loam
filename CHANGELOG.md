@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.4.2
+
+What lies is drawn where it lies, however uneven the frames are. Since 0.4.1 the pieces a blade had levered out trembled by
+centimetres in a game that had not a frame for every picture of the screen.
+
+In frames of 8, 17 and 25 ms by turns:
+
+| | 0.4.1 | 0.4.2 |
+|---|---:|---:|
+| A levered-out piece that lies there: it jumps by, in one frame | up to 289 mm | it lies still |
+| The ground is dug from under it: it falls, in a tenth of a second | 0.65–1.24 m | under 0.08 m, from rest |
+| Clods that come down, drawn in the ground for a frame | up to 216 mm deep | none |
+| A scoop out of a heap: grains drawn as another for a frame | 29–85 of 154–340 | none |
+| Crumbs going in while the ground under them changes: a jump | up to 92 mm | they follow it at 1.1 m/s |
+
+### Fixed
+
+- **Pieces levered out of the ground** (`FlagHeave`) kept the speed that gravity gives them in every part of a step though they
+  lay: after half a second it was 5 m/s. Nothing showed it as long as they were drawn where the step had brought them; since
+  0.4.1 what flies is drawn on by its speed (`EndStep(ahead)`), and they were thrown on and back in every uneven frame. And
+  dug out from under, one fell as if it had been falling all the while.
+- **What flies is drawn on the way it went.** Told to draw it at a time before the step's end, `EndStep` and `Place` go back
+  along the way the step really took, through a bounce too, not by the speed at its end. Told to draw it after the end, they go
+  on by the speed, but no farther than the ground is.
+- **Grains drawn as another for a frame.** `AbsorbWithin` closed up the list of the grains and the renderer was not told. Now it
+  is; after `AbsorbAll` and `Restore` `Placed` is 0.
+- **Crumbs going into the ground** were drawn straight on what the host said of it and jumped whenever it was drawn anew. They
+  follow it smoothly, as settling grains do, and one whose ground is dug away falls as flat as it had gone, not whole again.
+  States captured by older versions are put back as before.
+
+### Added
+
+- `StepReach`: how long a step has to be that is begun before its frame's length is known. As long as the shorter of the last
+  two frames (a guess that lies near) it falls short of every longer one, and where the grains are has to be guessed.
+- `GranularSolver.Placed`: of how many grains the renderer knows.
+
+### Speed
+
+- As fast as 0.4.1: 0.96 ms a step of 16,000 grains in flight in both, 0.08 ms in two halves.
+
 ## 0.4.1
 
 Thousands of grains in flight hardly hold a frame up: their step can run on the workers while the frame is drawn.

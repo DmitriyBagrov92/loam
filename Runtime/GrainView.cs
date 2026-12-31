@@ -80,6 +80,7 @@ namespace Loam
         public void Draw(Camera only = null)
         {
             if (_solver == null || _solver.Count == 0) return;
+            if (_solver.Placed < _solver.Count) _solver.Place(_solver.Placed); // (grains added since the step: drawn from their first frame, as themselves)
             var count = _solver.Count;
             _grains.SetData(_solver.Instances, 0, 0, count);
             _block.SetBuffer(GrainsId, _grains);
