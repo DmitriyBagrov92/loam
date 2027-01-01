@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+### Fixed
+
+- **A hole broken through the roof of a cave drew sheets and threads down to its floor.** Ground that is no more falls until it meets
+  the new skin. Where a roof was broken through, what had lost its ground fell on through the whole cave, up to 8 m, while its other
+  corners held on to the rim of the hole. It falls through what was ground until now and no farther: what would come out into the air
+  shrinks away where it is. (New in 0.5.0; the same happened under a lump in the air that was taken away.)
+
 ## 0.5.0
 
 Ground changes without a leap, and drawing it anew costs less. When a chunk was drawn anew, the finer mesh it is drawn with took

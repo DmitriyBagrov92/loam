@@ -12,7 +12,7 @@ namespace Loam.Tests
     public class CarriedOnTests
     {
         private const string Biting = "biting", Wall = "a wall is dug into", Drilling = "drilling", Blasts = "blasts", Heap = "a heap grows", Roof = "a roof falls in", Filled = "a pit is filled",
-            Blocks = "blocks fall out", Lump = "a lump comes and goes";
+            Blocks = "blocks fall out", Lump = "a lump comes and goes", Drilled = "a roof is drilled through", Blasted = "a roof is blasted";
 
         /// <summary>Goes through a work, drawing the ground anew after each stroke. (Unless <paramref name="steady"/>, it is once drawn finer or coarser, as when somebody walks up to it, and once with half its relief.)</summary>
         private static void GoThrough(string what, int level, System.Action<DrawnWorld, DrawnWorld, int> look, bool other = false, bool steady = false)
@@ -26,6 +26,7 @@ namespace Loam.Tests
             {
                 now += work.Pace;
                 same?.Stroke(i, out _, out _);
+                w.Remember(now);
                 if (!work.Stroke(i, out var min, out var max)) continue;
                 var levels = DrawnWorld.Level(i == work.Strokes / 2 && !steady ? (level + 1) % 3 : level);
                 var relief = i == work.Strokes - 2 && !steady ? 0.5f : 1f;
@@ -36,7 +37,7 @@ namespace Loam.Tests
         }
 
         [Test]
-        public void TheGroundThatIs_IsDrawnAsIfSeenForTheFirstTime([Values(Biting, Wall, Drilling, Blasts, Heap, Roof, Filled, Blocks, Lump)] string what, [Values(4, 1, 0)] int level)
+        public void TheGroundThatIs_IsDrawnAsIfSeenForTheFirstTime([Values(Biting, Wall, Drilling, Blasts, Heap, Roof, Filled, Blocks, Lump, Drilled, Blasted)] string what, [Values(4, 1, 0)] int level)
         {
             int faces = 0, turning = 0;
             GoThrough(what, level, (w, first, i) => faces += w.SameAs(first, $"stroke {i}", ref turning), true);
@@ -81,7 +82,7 @@ namespace Loam.Tests
         }
 
         [Test]
-        public void WhatIsNoMore_EndsUnderTheGroundBesideIt([Values(Biting, Wall, Blasts, Heap, Roof, Filled, Blocks)] string what, [Values(4, 1)] int level)
+        public void WhatIsNoMore_EndsUnderTheGroundBesideIt([Values(Biting, Wall, Blasts, Heap, Roof, Filled, Blocks, Drilled, Blasted)] string what, [Values(4, 1)] int level)
         {
             var leaving = 0;
             GoThrough(what, level, (w, _, i) =>
@@ -90,6 +91,23 @@ namespace Loam.Tests
                 var (fall, shrink) = w.Astray();
                 Assert.LessOrEqual(fall, 8.5f, $"stroke {i}: it falls to the ground below it (m), sixteen cells at most");
                 Assert.LessOrEqual(shrink, 2.5f, $"stroke {i}: what has no ground below it shrinks into a point of that beside it (m)");
+            });
+            Assert.Greater(leaving, 100, "some of it went");
+        }
+
+        /// <summary>
+        /// It goes through what was ground until now, and through no air that was there before. (Where the roof of a cave is broken through, a corner that had lost its ground fell on through the whole
+        /// cave to its floor, while the next one held on to the rim of the hole: sheets and threads hung there for half a second.)
+        /// </summary>
+        [Test]
+        public void WhatIsNoMore_HangsIntoNoCave([Values(Roof, Drilled, Blasted, Lump, Wall, Blasts)] string what, [Values(4, 2, 1)] int level)
+        {
+            var leaving = 0;
+            GoThrough(what, level, (w, _, i) =>
+            {
+                leaving += w.Leaving;
+                var air = w.ThroughTheAir();
+                Assert.LessOrEqual(air, 0.3f, $"stroke {i}: through so much air (m) that was there before");
             });
             Assert.Greater(leaving, 100, "some of it went");
         }

@@ -45,6 +45,9 @@ namespace Loam.Tests
         private readonly NativeArray<TerrainEaseVertex>[] _eases = new NativeArray<TerrainEaseVertex>[All];
         private readonly NativeArray<int>[] _tris = new NativeArray<int>[All];
         private readonly int2[][] _faces = new int2[All][];
+        private float _now;
+        /// <summary>When each sample was ground last, as far as anybody took note (<see cref="Remember"/>).</summary>
+        private float[] _ground;
 
         public static readonly GroundRelief[] Reliefs =
         {
@@ -116,6 +119,7 @@ namespace Loam.Tests
         /// <summary>These chunks alone.</summary>
         public void Draw(List<int> keys, Func<int3, int> level, float relief, float now)
         {
+            _now = now;
             var intact = _intact;
             for (var z = 0; z < Size; z++)
             for (var x = 0; x < Size; x++)
@@ -342,6 +346,53 @@ namespace Loam.Tests
             }
 
             return (fall, shrink);
+        }
+
+        /// <summary>Takes note of what is ground at this moment: before every stroke, for <see cref="ThroughTheAir"/>.</summary>
+        public void Remember(float now)
+        {
+            _ground ??= new float[Grid.Length];
+            for (var i = 0; i < _ground.Length; i++)
+                if (Grid.Density[i] >= VoxelGrid.Iso) _ground[i] = now;
+        }
+
+        /// <summary>
+        /// Of the ground that is no more: how far (m) any of it still goes through what has been air all the while — a cave under it —, more than a metre from all that was ground.
+        /// </summary>
+        public float ThroughTheAir()
+        {
+            const float pace = 0.2f;
+            var near = new bool[Grid.Length];
+            for (var i = 0; i < near.Length; i++) near[i] = _ground[i] > _now - TerrainRefineJob.GoneSeconds - 0.3f;
+            foreach (var step in new[] { 1, Size, Size * Size }) // (two samples more each way)
+            for (var k = 0; k < 2; k++)
+            {
+                var was = (bool[])near.Clone();
+                for (var i = step; i < near.Length - step; i++) near[i] = was[i] || was[i - step] || was[i + step];
+            }
+
+            var most = 0f;
+            for (var k = 0; k < All; k++)
+            {
+                if (!_verts[k].IsCreated) continue;
+                var origin = (float3)Origin(k) * Vs;
+                for (var i = _whole[k]; i < _tris[k].Length; i++)
+                {
+                    var v = _tris[k][i];
+                    float3 to = _verts[k][v].Position, at = TerrainEase.Drawn(_eases[k][v].From, to, _now), way = to - at;
+                    float far = math.length(way), air = 0f;
+                    if (far <= most) continue;
+                    for (var d = 0f; d < far; d += pace)
+                    {
+                        var c = (int3)math.round((origin + at + way * (d / far)) / Vs);
+                        if (math.all(c >= 0 & c < Size) && !near[Grid.Index(c.x, c.y, c.z)]) air += pace;
+                    }
+
+                    most = math.max(most, air);
+                }
+            }
+
+            return most;
         }
 
         private void Free(int k)

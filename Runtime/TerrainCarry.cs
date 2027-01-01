@@ -1156,6 +1156,8 @@ namespace Loam
         // Where ground is gone the old skin falls until it meets the new one: each corner of its faces until it comes to a cell that has one, each side until there is one,
         // and what is between them until there is a face. What meets it where it is stays sewn to it, so the old skin stretches and never tears: a dent that deepens. (Faces
         // that went down each for itself, like lifts, opened steps along the grid all round a hole that has none: dark lines flashed over the lawn.)
+        // It falls through what was ground until now and no farther: where that ends in air — the roof of a cave is broken through — there is nothing it could lie on. (A corner that fell on, through
+        // the whole cave to its floor, drew the faces round it out into sheets and threads, for the next one held on to the rim of the hole.)
         // Where ground rose it is the same thing backwards: the new skin sets out lying on the old one, sewn to it where they meet.
 
         /// <summary>How many cells far a skin falls at most.</summary>
@@ -1723,7 +1725,7 @@ namespace Loam
             var low = (old.Face.x & Low) != 0;
             var own = OwnWay(axis, low, way);
             if ((own - 1) >> 1 != axis) return true;
-            var bed = ((way.y >> 7) & 1) | ((way.y >> 14) & 2) | ((way.y >> 21) & 4) | ((way.y >> 28) & 8);
+            var bed = BedOf(way);
             var step = StepOf(own);
             for (var far = 0; far <= bed; far++)
                 if ((FaceAt(p + step * far, axis, out var now) && now == low) != (far == bed)) return false;
@@ -1731,6 +1733,9 @@ namespace Loam
                 if (!IsSame(m, CellOf(p + step * bed, axis, k))) return false;
             return true;
         }
+
+        /// <summary>How far under its own place the face lies that it fell on.</summary>
+        private static int BedOf(int2 way) => ((way.y >> 7) & 1) | ((way.y >> 14) & 2) | ((way.y >> 21) & 4) | ((way.y >> 28) & 8);
 
         /// <summary>Whether the vertex in a cell, and all that is drawn by it, is as it was when this chunk was drawn last.</summary>
         private bool IsSame(in Making m, int3 c)
@@ -1887,7 +1892,7 @@ namespace Loam
                 var way = WayOf(ref m, c + Offset(low ? p : q), axis, low);
                 if (way == Down) return Down;
                 if (way == best) continue;
-                var far = FallOfCorner(c, way, 1);
+                var far = FallOfCorner(ref m, c, way, 1);
                 if (far < 0 || far >= nearest) continue;
                 nearest = far;
                 best = way;
@@ -1918,13 +1923,17 @@ namespace Loam
             return best == 0 ? Down : best;
         }
 
-        /// <summary>How far a corner falls until it comes to a cell the new skin has one in; -1: too far.</summary>
-        private int FallOfCorner(int3 c, int way, int from)
+        /// <summary>How far a corner falls until it comes to a cell the new skin has one in; -1: too far, or it would come out into what was air.</summary>
+        private int FallOfCorner(ref Making m, int3 c, int way, int from)
         {
             var step = StepOf(way);
             c += step * from;
             for (var far = from; far < MostFall; far++, c += step)
+            {
+                if (SamplesWere(ref m, c) == 0) return -1;
                 if (Has(c)) return far;
+            }
+
             return -1;
         }
 
@@ -1946,7 +1955,7 @@ namespace Loam
             int way = 0, far = 0;
             if (e == 3)
             {
-                if (!Has(c)) far = FallOfCorner(c, way = WayOfCorner(ref m, c), 1);
+                if (!Has(c)) far = FallOfCorner(ref m, c, way = WayOfCorner(ref m, c), 1);
             }
             else if (!IsSewn(ref m, c, e)) far = math.max(FallOfSide(ref m, c, e, way = WayOfSide(ref m, c, e), 1), 0);
             *it = new int4(c, far < 0 ? -1 : way | far << 3);
@@ -1966,7 +1975,11 @@ namespace Loam
             var step = StepOf(way);
             c += step * from;
             for (var far = from; far < MostFall; far++, c += step)
+            {
+                if (SamplesWere(ref m, c) == 0) return -1;
                 if (IsSewn(ref m, c, e)) return far;
+            }
+
             return -1;
         }
 
@@ -1984,11 +1997,12 @@ namespace Loam
             if (flat)
             {
                 var step = StepOf(own);
+                var bedWas = again ? BedOf(way) : 0; // (on its way down already: what it has passed is air by now)
                 for (var far = again ? 0 : 1; far < MostFall && all < 0; far++)
                 {
                     to = p + step * far;
                     if (FaceAt(to, axis, out var now) && now == low) all = own | far << 3;
-                    else if (!again && !WasSolid(ref m, ground + step * far)) return false; // (out on the other side: a roof that was dug through)
+                    else if (far > bedWas && !WasSolid(ref m, ground + step * far)) return false; // (out on the other side: a roof that was dug through)
                 }
 
                 if (all < 0) return false;
@@ -2010,7 +2024,7 @@ namespace Loam
                 if (by != 0 && !Has(c + StepOf(by) * far))
                 {
                     under = Samples(ref m, c + StepOf(by) * far) == 255; // (ground came over it: it lies deep enough)
-                    if (!under && (far = FallOfCorner(c, by, far + 1)) < 0) return false;
+                    if (!under && (far = FallOfCorner(ref m, c, by, far + 1)) < 0) return false;
                 }
 
                 corners[k] = by | far << 3;

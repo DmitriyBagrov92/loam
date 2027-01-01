@@ -4,7 +4,7 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.5.0-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.1-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
 [![Tests](https://img.shields.io/badge/tests-773%20passing-brightgreen)](#testing)
@@ -102,7 +102,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.5.0
+https://github.com/DmitriyBagrov92/loam.git#v0.5.1
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -110,12 +110,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.0"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.1"
   }
 }
 ```
 
-Pin a tag (`#v0.5.0`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.5.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start

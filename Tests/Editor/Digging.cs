@@ -31,10 +31,12 @@ namespace Loam.Tests
                 "blasts" => (5, 0.3f),
                 "blocks fall out" => (6, 0.3f),
                 "a lump comes and goes" => (14, 0.1f),
+                "a roof is drilled through" => (26, 1f / 15f),
+                "a roof is blasted" => (4, 0.25f),
                 _ => (14, 0.25f),
             };
             if (what == "a pit is filled") for (var i = 0; i < 60; i++) Scoop(Middle + new Vector3(Around(6f), 1.5f - i / 14f, Around(6f)), Vector3.down);
-            if (what == "a roof falls in") Box(25, 20, 25, 38, 25, 38, 0);
+            if (what.StartsWith("a roof")) Box(25, 20, 25, 38, 25, 38, 0);
             if (what == "a wall is dug into") Box(25, 18, 25, 36, 40, 38, 0);
         }
 
@@ -63,6 +65,9 @@ namespace Loam.Tests
                 case "a roof falls in":
                     r = Scoop(Middle + new Vector3(Around(8f), 2f - i / 11f, Around(8f)), Vector3.down);
                     break;
+                case "a roof is drilled through": // (one narrow shaft, a little wider where it comes out)
+                    r = Scoop(Middle + new Vector3(Around(1.5f), 2.5f - i * 0.25f, Around(1.5f)), Vector3.down, 1.1f, 0.7f, 260);
+                    break;
                 case "a wall is dug into":
                     r = Scoop(new Vector3(37f + i * 0.12f, 23f + Around(5f), 31f + Around(6f)), new Vector3(1f, -0.2f, 0f).normalized);
                     break;
@@ -72,8 +77,9 @@ namespace Loam.Tests
                     r = Scoop(_aim, new Vector3(Mathf.Cos(_heading), -1f, Mathf.Sin(_heading)).normalized, 1.1f, 0.7f, 260);
                     break;
                 case "blasts":
+                case "a roof is blasted":
                 {
-                    var b = VoxelEditor.Blast(_g, Middle + new Vector3(Around(7f), -i * 0.8f, Around(7f)), 4f + (float)_rng.NextDouble() * 3f, 99, Vector3.zero, 0f, Hardness);
+                    var b = VoxelEditor.Blast(_g, Middle + new Vector3(Around(7f), What == "blasts" ? -i * 0.8f : 1f, Around(7f)), 4f + (float)_rng.NextDouble() * 3f, 99, Vector3.zero, 0f, Hardness);
                     (min, max) = (b.Min, b.Max);
                     return max.x >= min.x;
                 }
