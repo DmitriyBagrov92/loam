@@ -83,5 +83,64 @@ namespace Loam.Tests
             bounds.Dispose();
             g.Dispose();
         }
+
+        /// <summary>The two meshers in ground of every kind, in chunks of every size: the same faces, and every vertex of them.</summary>
+        [Test]
+        public void TheJobsMesh_IsTheManagedOnes([ValueSource(typeof(PlainSurface), nameof(PlainSurface.Grounds))] string what, [Values(8, 10, 16, 24)] int chunk)
+        {
+            const int size = 48;
+            using var g = new VoxelGrid(size, size, size, 0.5f);
+            using (var d = PlainSurface.Ground(what, size)) for (var i = 0; i < d.Length; i++) g.Density[i] = d[i];
+            var rng = new System.Random(9);
+            for (var i = 0; i < g.Length; i++) (g.Material[i], g.Loose[i]) = ((byte)rng.Next(8), (byte)rng.Next(2));
+            var colors = new[] { new Color32(255, 0, 0, 255), new Color32(0, 255, 0, 255), new Color32(0, 0, 255, 255) };
+            int across = (size + chunk - 1) / chunk, n = across * across * across;
+            using var kinds = new NativeArray<Color32>(colors, Allocator.TempJob);
+            using var origins = new NativeArray<int3>(n, Allocator.TempJob);
+            using var counts = new NativeArray<int>(n, Allocator.TempJob);
+            using var bounds = new NativeArray<float3x2>(n, Allocator.TempJob);
+            using var noEase = new TerrainEaseHistory(chunk, 0);
+            using var noSlots = TerrainEaseHistory.NoneAround(n, Allocator.TempJob);
+            for (var i = 0; i < n; i++)
+            {
+                var o = origins;
+                o[i] = new int3(i % across, i / (across * across), i / across % across) * chunk;
+            }
+
+            var data = Mesh.AllocateWritableMeshData(n);
+            new SurfaceNetsJob
+            {
+                HistoryAround = noSlots, HistorySlots = noSlots, HistoryWhich = noEase.Which, HistoryFrom = noEase.From, HistoryTo = noEase.To, HistoryFromLook = noEase.FromLook, HistoryToLook = noEase.ToLook,
+                Vertex = g.NativeVertex, Density = g.NativeDensity, Material = g.NativeMaterial, Loose = g.NativeLoose, Detail = 1f, MaterialColors = kinds, ChunkOrigins = origins,
+                SizeX = size, SizeY = size, SizeZ = size, ChunkSize = chunk, VoxelSize = g.VoxelSize, Output = data, IndexCounts = counts, Bounds = bounds,
+            }.Schedule(n, 1).Complete();
+            var buf = new MeshBuffers();
+            var cache = new int[SurfaceNetsMesher.CacheSize(chunk)];
+            var all = 0;
+            for (var k = 0; k < n; k++)
+            {
+                SurfaceNetsMesher.Build(g, origins[k].x, origins[k].y, origins[k].z, chunk, colors, buf, cache, 1f);
+                Assert.AreEqual(buf.Indices.Count, counts[k], $"chunk {k}: indices");
+                if (counts[k] == 0) continue; // (a corner of the surface may lie in it all the same: the faces are the next chunk's)
+                Assert.AreEqual(buf.Vertices.Count, data[k].vertexCount, $"chunk {k}: vertices");
+                var indices = data[k].GetIndexData<int>();
+                for (var i = 0; i < indices.Length; i++)
+                    if (indices[i] != buf.Indices[i]) Assert.Fail($"chunk {k}: index {i} is {indices[i]}, the managed mesher's {buf.Indices[i]}");
+                var verts = data[k].GetVertexData<TerrainVertex>();
+                for (var i = 0; i < verts.Length; i++)
+                {
+                    var v = verts[i];
+                    Color32 c = v.Color, d = buf.Colors[i];
+                    var off = math.cmax(new float4(math.distance(v.Position, buf.Vertices[i]), math.distance(v.Normal, buf.Normals[i]), math.distance(v.WeightsA, buf.WeightsA[i]), math.distance(v.WeightsB, buf.WeightsB[i])));
+                    if (off > 1e-4f || math.abs(c.r - d.r) + math.abs(c.g - d.g) + math.abs(c.b - d.b) + math.abs(c.a - d.a) > 4)
+                        Assert.Fail($"chunk {k}: vertex {i} at {v.Position}, lit by {v.Normal}, {c}, {v.WeightsA} {v.WeightsB} — the managed mesher's at {buf.Vertices[i]}, {buf.Normals[i]}, {d}, {buf.WeightsA[i]} {buf.WeightsB[i]}");
+                }
+
+                all += verts.Length;
+            }
+
+            data.Dispose();
+            Assert.Greater(all, 2000, "there was ground to mesh");
+        }
     }
 }

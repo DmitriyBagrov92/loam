@@ -39,6 +39,43 @@ namespace Loam
         /// <summary>Where a vertex is drawn at <paramref name="now"/>, on its way from <paramref name="from"/> (xyz, left at w) to <paramref name="to"/>.</summary>
         public static float3 Drawn(float4 from, float3 to, float now) => math.lerp(to, from.xyz, Left(now - from.w));
 
+        // Two skins are drawn for a moment when a face comes or goes: the ground as it was, on its way under the ground as it is now, and that. What is seen is whichever is in front —
+        // and what belongs to one of them alone stands back from whoever looks at it (in a shadow pass from the light): what has just come so far that nothing of it is seen
+        // yet, what goes further and further until nothing of it is seen any more. So neither a face that comes nor one that is left out at last changes the picture in that very
+        // frame, wherever the one runs straight and the other bends. The length of a vertex's normal says which it is and since when: 1 — of both; its time — it went then; 1 over it — it came then.
+
+        /// <summary>How long (s) a face that is no more is drawn on.</summary>
+        public const float GoneSeconds = Seconds * 5f;
+        /// <summary>How long (s) a face that came stands back.</summary>
+        public const float CameSeconds = 0.2f;
+
+        public static float3 Went(float3 normal, float when) => math.normalizesafe(normal, new float3(0f, 1f, 0f)) * when;
+        public static float3 Came(float3 normal, float when) => math.normalizesafe(normal, new float3(0f, 1f, 0f)) / when;
+        /// <summary>When the face went that a vertex with this normal is of; 0: it is there.</summary>
+        public static float WentAt(float3 normal)
+        {
+            var l = math.lengthsq(normal);
+            return l > 4f ? math.sqrt(l) : 0f;
+        }
+
+        /// <summary>When it came, if it is not long ago by <paramref name="now"/>; 0: it is.</summary>
+        public static float CameAt(float3 normal, float now)
+        {
+            var l = math.lengthsq(normal);
+            var when = l < 0.25f ? math.rsqrt(math.max(l, 1e-20f)) : 0f;
+            return now - when < CameSeconds ? when : 0f;
+        }
+
+        /// <summary>How far on (0..1) it is on its way out of sight, or how far from having arrived.</summary>
+        public static float Phase(float3 normal, float now)
+        {
+            float went = WentAt(normal), came = CameAt(normal, now);
+            return math.saturate(went > 0f ? (now - went) / GoneSeconds : came > 0f ? 1f - (now - came) / CameSeconds : 0f);
+        }
+
+        /// <summary>… and how far (m) it stands back for that (the shader does the same).</summary>
+        public static float StandsBack(float phase) => phase * phase * phase / (1.01f - phase * phase);
+
         /// <summary>How much of a look's change is still to come, <paramref name="elapsed"/> seconds after it began (1 → 0).</summary>
         public static float LookLeft(float elapsed) => math.exp(-math.max(elapsed, 0f) / LookSeconds);
 
@@ -71,6 +108,21 @@ namespace Loam
             n.z += n.z >= 0f ? -t : t;
             return math.normalize(n);
         }
+
+        /// <summary>
+        /// A look as <see cref="TerrainRefineJob"/> keeps it: x how loose and y how bound the ground is, zw the lighting normal — and over the first two, in twos,
+        /// the normal of the shape before its relief (<see cref="ShapeSteps"/> steps each way): what a photo's projection is picked by leaps no more than the light.
+        /// </summary>
+        public static float4 PackLook(float2 loose, float3 light, float3 shape) => new float4(math.saturate(loose) + 2f * math.round(PackNormal(shape) * ShapeSteps), PackNormal(light));
+
+        /// <summary><see cref="PackLook"/>: how fine the shape's normal is kept.</summary>
+        public const float ShapeSteps = 1023f;
+
+        /// <summary><see cref="PackLook"/> read back (the terrain shader does the same).</summary>
+        public static float2 LooseOf(float4 look) => look.xy - 2f * math.floor(look.xy * 0.5f);
+
+        /// <inheritdoc cref="LooseOf"/>
+        public static float3 ShapeOf(float4 look) => UnpackNormal(math.floor(look.xy * 0.5f) / ShapeSteps);
     }
 
     /// <summary>What a terrain vertex looks like, besides where it is.</summary>

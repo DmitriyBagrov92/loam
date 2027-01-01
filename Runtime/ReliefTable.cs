@@ -25,15 +25,22 @@ namespace Loam
         internal NativeArray<uint> Points;
         /// <summary>Per relief given: which block is its own (−1: smooth).</summary>
         internal NativeArray<int> BlockOf;
+        /// <summary>A number that tells this table from one of other reliefs (<see cref="TerrainRefineJob"/>: ground drawn with another is drawn anew).</summary>
+        internal readonly uint Key;
 
-        /// <summary>One table for these reliefs, in their order (<see cref="TerrainRefineJob"/>: 8 materials, then loose ground).</summary>
+        /// <summary>The kinds of ground that are asked for: 8 materials, then loose ground.</summary>
+        private const int Kinds = 9;
+
+        /// <summary>One table for these reliefs, in their order (<see cref="TerrainRefineJob"/>: 8 materials, then loose ground). Kinds past the last one given are smooth.</summary>
         public ReliefTable(IReadOnlyList<GroundRelief> reliefs)
         {
             var own = new List<GroundRelief>();
-            BlockOf = new NativeArray<int>(reliefs.Count, Allocator.Persistent);
+            BlockOf = new NativeArray<int>(math.max(reliefs.Count, Kinds), Allocator.Persistent);
+            for (var i = reliefs.Count; i < Kinds; i++) BlockOf[i] = -1;
             for (var i = 0; i < reliefs.Count; i++)
             {
                 var r = reliefs[i];
+                Key = math.hash(new uint4(Key, math.asuint(new float3(r.Lumps, r.LumpsPerMeter, r.Facets)))) ^ math.hash(new float3(r.FacetsPerMeter, r.Broken, r.Bedded));
                 if (r.Lumps <= 0f && r.Facets <= 0f)
                 {
                     BlockOf[i] = -1;
@@ -69,23 +76,39 @@ namespace Loam
         private static int3 PointAt(int i) => new int3(i % Side, i / (Side * Side), i / Side % Side);
         private static int Index(int3 p) => (p.y * Side + p.z) * Side + p.x;
 
-        /// <summary>The slope (xyz, m/m) and the height (w, m) of a block at a point of the grid's space (m).</summary>
-        internal static float4 Sample(in NativeArray<uint> points, int block, float3 p)
+        /// <summary>A point of the grid's space (m) as the blocks see it: worked out once, asked of each block the ground there is made of.</summary>
+        internal readonly struct Place
         {
-            var q = p * (Side / Tile);
-            var c = (int3)math.floor(q);
-            var f = q - c;
-            c -= (int3)math.floor((float3)c / Side) * Side;
-            var a = math.clamp(c, 0, Side - 1);
-            var b = math.select(a + 1, 0, a + 1 >= Side);
-            var o = block * Block;
-            int y0 = o + a.y * Side * Side, y1 = o + b.y * Side * Side, z0 = a.z * Side, z1 = b.z * Side;
-            var low = math.lerp(math.lerp(Open(points[y0 + z0 + a.x]), Open(points[y0 + z0 + b.x]), f.x), math.lerp(Open(points[y0 + z1 + a.x]), Open(points[y0 + z1 + b.x]), f.x), f.z);
-            var high = math.lerp(math.lerp(Open(points[y1 + z0 + a.x]), Open(points[y1 + z0 + b.x]), f.x), math.lerp(Open(points[y1 + z1 + a.x]), Open(points[y1 + z1 + b.x]), f.x), f.z);
-            return math.lerp(low, high, f.y) * new float4(MostSlope, MostSlope, MostSlope, TerrainRefineJob.MostRelief) / 127f;
-        }
+            private readonly float3 _part;
+            /// <summary>The four rows of points round it (y and z: both low, z on, y on, both on), and along them the one before it and the one after.</summary>
+            private readonly int4 _rows;
+            private readonly int _before, _after;
 
-        private static float4 Open(uint v) => (int4)(new uint4(v, v >> 8, v >> 16, v >> 24) & 255u) - 128;
+            public Place(float3 p)
+            {
+                var q = p * (Side / Tile);
+                var c = (int3)math.floor(q);
+                _part = q - c;
+                c -= (int3)math.floor((float3)c / Side) * Side;
+                var a = math.clamp(c, 0, Side - 1);
+                var b = math.select(a + 1, 0, a + 1 >= Side);
+                _rows = new int4(a.y, a.y, b.y, b.y) * (Side * Side) + new int4(a.z, b.z, a.z, b.z) * Side;
+                _before = a.x;
+                _after = b.x;
+            }
+
+            /// <summary>The slope (xyz, m/m) and the height (w, m) of a block there.</summary>
+            public unsafe float4 Sample(uint* points, int block)
+            {
+                points += block * Block;
+                uint* r0 = points + _rows.x, r1 = points + _rows.y, r2 = points + _rows.z, r3 = points + _rows.w;
+                var low = math.lerp(math.lerp(Open(r0[_before]), Open(r0[_after]), _part.x), math.lerp(Open(r1[_before]), Open(r1[_after]), _part.x), _part.z);
+                var high = math.lerp(math.lerp(Open(r2[_before]), Open(r2[_after]), _part.x), math.lerp(Open(r3[_before]), Open(r3[_after]), _part.x), _part.z);
+                return math.lerp(low, high, _part.y) * new float4(MostSlope, MostSlope, MostSlope, TerrainRefineJob.MostRelief) / 127f;
+            }
+
+            private static float4 Open(uint v) => (int4)(new uint4(v, v >> 8, v >> 16, v >> 24) & 255u) - 128;
+        }
 
         [BurstCompile]
         private struct HeightJob : IJobParallelFor

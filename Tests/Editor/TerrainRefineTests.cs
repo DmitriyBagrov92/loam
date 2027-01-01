@@ -1,7 +1,5 @@
 using System.Collections.Generic;
 using NUnit.Framework;
-using Unity.Collections;
-using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 using Loam;
@@ -15,160 +13,9 @@ namespace Loam.Tests
     /// </summary>
     public class TerrainRefineTests
     {
-        private const int Size = 48, Chunk = 16, Chunks = 3, All = Chunks * Chunks * Chunks;
-        private const float Vs = 0.5f;
+        private const int Size = DrawnWorld.Size;
         private static readonly int[] Hardness = { 1, 1, 1, 1, 1, 1, 1, 1 };
         private static readonly bool[] Granular = { true, true, true, true, true, true, true, true };
-
-        private struct Face
-        {
-            public Vector3 A, B, C, Na, Nb, Nc;
-            public Vector3 FromA, FromB, FromC;
-            public Vector3 Cross => Vector3.Cross(B - A, C - A);
-            public Vector3 Middle => (A + B + C) / 3f;
-        }
-
-        private sealed class World : System.IDisposable
-        {
-            public readonly VoxelGrid Grid = new VoxelGrid(Size, Size, Size, Vs);
-            private readonly byte[] _was;
-            private readonly NativeArray<Color32> _colors = new NativeArray<Color32>(new[] { new Color32(255, 255, 255, 255) }, Allocator.Persistent);
-            private readonly NativeArray<byte> _intact = new NativeArray<byte>(Size * Size, Allocator.Persistent);
-            private readonly NativeArray<float> _surface = new NativeArray<float>(Size * Size, Allocator.Persistent);
-            private readonly TerrainEaseHistory _history = new TerrainEaseHistory(Chunk, All);
-
-            private readonly ReliefTable _reliefs = new ReliefTable(new[]
-            {
-                GroundRelief.Soil, GroundRelief.Clay, GroundRelief.Rock, GroundRelief.Rock, GroundRelief.Rock, GroundRelief.Rock, GroundRelief.Rock, GroundRelief.Rock, GroundRelief.Spoil,
-            });
-
-            public World()
-            {
-                for (var z = 0; z < Size; z++)
-                for (var x = 0; x < Size; x++)
-                {
-                    var h = 28f + Mathf.Sin(x * 0.21f) * 1.2f + Mathf.Cos(z * 0.17f);
-                    var s = _surface;
-                    s[z * Size + x] = h;
-                    for (var y = 0; y < Size; y++)
-                    {
-                        var i = Grid.Index(x, y, z);
-                        Grid.Density[i] = (byte)Mathf.Clamp(Mathf.RoundToInt((h - y) * 90f + 128f), 0, 255);
-                        Grid.Material[i] = (byte)(y > 24 ? 0 : y > 18 ? 1 : 2);
-                    }
-                }
-
-                _was = new byte[Grid.Length];
-                for (var i = 0; i < Grid.Length; i++) _was[i] = Grid.Density[i];
-            }
-
-            /// <summary>Every chunk as it is touched, and as it is drawn at these levels.</summary>
-            public void Draw(System.Func<int3, int> level, float relief, float now, List<Face> coarse, List<Face> fine)
-            {
-                var intact = _intact;
-                for (var z = 0; z < Size; z++)
-                for (var x = 0; x < Size; x++)
-                {
-                    var whole = true;
-                    for (var y = (int)_surface[z * Size + x] - 1; y < Size && whole; y++) whole = Grid.Density[Grid.Index(x, y, z)] == _was[Grid.Index(x, y, z)];
-                    intact[z * Size + x] = (byte)(whole ? 1 : 0);
-                }
-
-                var origins = new NativeArray<int3>(All, Allocator.TempJob);
-                var levels = new NativeArray<byte>(All, Allocator.TempJob);
-                var slots = new NativeArray<int>(All, Allocator.TempJob);
-                var around = TerrainEaseHistory.NoneAround(All, Allocator.TempJob);
-                _history.Begin();
-                for (var i = 0; i < All; i++)
-                {
-                    var c = new int3(i % Chunks, i / (Chunks * Chunks), i / Chunks % Chunks);
-                    origins[i] = c * Chunk;
-                    levels[i] = (byte)level(c);
-                    slots[i] = _history.Slot(i, now);
-                }
-
-                for (var i = 0; i < All; i++)
-                for (var dy = -1; dy <= 1; dy++)
-                for (var dz = -1; dz <= 1; dz++)
-                for (var dx = -1; dx <= 1; dx++)
-                {
-                    var o = origins[i] / Chunk + new int3(dx, dy, dz);
-                    if (math.any(o < 0) || math.any(o >= Chunks)) continue;
-                    around[i * TerrainEaseHistory.Around + TerrainEaseHistory.AroundIndex(dx, dy, dz)] = _history.Peek((o.y * Chunks + o.z) * Chunks + o.x);
-                }
-
-                var counts = new NativeArray<int>(All, Allocator.TempJob);
-                var bounds = new NativeArray<float3x2>(All, Allocator.TempJob);
-                var dug = new NativeArray<byte>(All, Allocator.TempJob);
-                var touched = Meshes();
-                var drawn = Meshes();
-                var data = Mesh.AllocateWritableMeshData(All);
-                new SurfaceNetsJob
-                {
-                    HistoryAround = around, HistorySlots = slots, HistoryWhich = _history.Which, HistoryFrom = _history.From, HistoryTo = _history.To,
-                    HistoryFromLook = _history.FromLook, HistoryToLook = _history.ToLook, Now = now,
-                    Vertex = Grid.NativeVertex, Density = Grid.NativeDensity, Material = Grid.NativeMaterial, Loose = Grid.NativeLoose, Detail = 1f, MaterialColors = _colors,
-                    ChunkOrigins = origins, SizeX = Size, SizeY = Size, SizeZ = Size, ChunkSize = Chunk, VoxelSize = Vs, Output = data, IndexCounts = counts, Bounds = bounds,
-                }.Schedule(All, 1).Complete();
-                for (var i = 0; i < All; i++) _history.Wrote(slots[i]);
-                Mesh.ApplyAndDisposeWritableMeshData(data, touched);
-                using (var input = Mesh.AcquireReadOnlyMeshData(touched))
-                {
-                    data = Mesh.AllocateWritableMeshData(All);
-                    new TerrainRefineJob
-                    {
-                        Input = input, Output = data, ChunkOrigins = origins, Vertex = Grid.NativeVertex, Intact = _intact, Surface = _surface, Levels = levels,
-                        Reliefs = _reliefs, SizeX = Size, SizeY = Size, SizeZ = Size, ChunkSize = Chunk, ChunksX = Chunks, ChunksY = Chunks, ChunksZ = Chunks,
-                        VoxelSize = Vs, Relief = relief, Bounds = bounds, Dug = dug,
-                    }.Schedule(All, 1).Complete();
-                    Mesh.ApplyAndDisposeWritableMeshData(data, drawn);
-                }
-
-                for (var i = 0; i < All; i++)
-                {
-                    var o = (Vector3)(float3)origins[i] * Vs;
-                    Read(touched[i], o, coarse);
-                    Read(drawn[i], o, fine);
-                    Object.DestroyImmediate(touched[i]);
-                    Object.DestroyImmediate(drawn[i]);
-                }
-
-                origins.Dispose(); levels.Dispose(); slots.Dispose(); around.Dispose(); counts.Dispose(); bounds.Dispose(); dug.Dispose();
-            }
-
-            private static Mesh[] Meshes()
-            {
-                var m = new Mesh[All];
-                for (var i = 0; i < All; i++) m[i] = new Mesh();
-                return m;
-            }
-
-            private static void Read(Mesh m, Vector3 origin, List<Face> into)
-            {
-                if (into == null) return;
-                var v = m.vertices;
-                var n = m.normals;
-                var t = m.triangles;
-                var from = new List<Vector4>();
-                m.GetUVs(2, from);
-                for (var i = 0; i < t.Length; i += 3)
-                    into.Add(new Face
-                    {
-                        A = v[t[i]] + origin, B = v[t[i + 1]] + origin, C = v[t[i + 2]] + origin, Na = n[t[i]], Nb = n[t[i + 1]], Nc = n[t[i + 2]],
-                        FromA = (Vector3)from[t[i]] + origin, FromB = (Vector3)from[t[i + 1]] + origin, FromC = (Vector3)from[t[i + 2]] + origin,
-                    });
-            }
-
-            public void Dispose()
-            {
-                Grid.Dispose();
-                _colors.Dispose();
-                _intact.Dispose();
-                _surface.Dispose();
-                _history.Dispose();
-                _reliefs.Dispose();
-            }
-        }
 
         // The hole lies across the corner where eight chunks meet (16, 16 → 32, 32 in cells).
         private static readonly Vector3 Middle = new Vector3(31f, 27f, 31f);
@@ -251,7 +98,7 @@ namespace Loam.Tests
         [TestCase("crater")]
         public void FacesOfDugGround_TurnSofterFromOneToTheNext(string what)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             Dig(w.Grid, what);
             List<Face> coarse = new List<Face>(), fine = new List<Face>();
             w.Draw(_ => 4, 0f, 0f, coarse, fine);
@@ -281,7 +128,7 @@ namespace Loam.Tests
         [TestCase("crater", 0f)]
         public void DugGround_IsLitByTheShapeItIsDrawnWith(string what, float relief)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             Dig(w.Grid, what);
             List<Face> coarse = new List<Face>(), fine = new List<Face>();
             w.Draw(_ => 4, relief, 0f, coarse, fine);
@@ -298,7 +145,7 @@ namespace Loam.Tests
         [TestCase("pit", "easing")]
         public void BetweenChunks_ThereIsNoGap(string what, string how)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             var easing = how == "easing";
             int Level(int3 c) => how == "all fine" ? 4 : 1 << ((c.x + c.y * 2 + c.z) % 3);
             if (easing) w.Draw(Level, 1f, 100f, null, null);
@@ -319,6 +166,7 @@ namespace Loam.Tests
                     if ((p - pf).sqrMagnitude > 1e-6f) moving++;
                     var a = (Key(p), Key(pf));
                     var b = (Key(q), Key(qf));
+                    if (a == b) continue; // (a side drawn coarser: its spare points fall together)
                     var edge = walked.ContainsKey((b, a)) ? (b, a) : (a, b);
                     walked[edge] = walked.TryGetValue(edge, out var n) ? n + 1 : 1;
                 }
@@ -370,7 +218,7 @@ namespace Loam.Tests
         [TestCase("crater")]
         public void WhatIsDrawn_StaysCloseToWhatIsTouched(string what)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             Dig(w.Grid, what);
             List<Face> coarse = new List<Face>(), fine = new List<Face>();
             w.Draw(_ => 4, 1f, 0f, coarse, fine);
@@ -414,7 +262,7 @@ namespace Loam.Tests
         [TestCase("crust")]
         public void NoFaceIsTurnedIntoTheGround(string what)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             Dig(w.Grid, what);
             List<Face> coarse = new List<Face>(), fine = new List<Face>();
             w.Draw(_ => 4, 1f, 0f, coarse, fine);
@@ -439,11 +287,15 @@ namespace Loam.Tests
         [Test]
         public void UntouchedGround_IsDrawnAsItWas()
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             List<Face> coarse = new List<Face>(), fine = new List<Face>();
             w.Draw(_ => 4, 1f, 0f, coarse, fine);
             Assert.AreEqual(coarse.Count, fine.Count, "not split");
-            for (var i = 0; i < coarse.Count; i++) Assert.AreEqual(0f, (coarse[i].A - fine[i].A).magnitude, 1e-5f, "nor moved");
+            for (var i = 0; i < coarse.Count; i++)
+            {
+                Assert.AreEqual(0f, (coarse[i].Middle - fine[i].Middle).magnitude, 1e-5f, "nor moved");
+                Assert.AreEqual(0f, (coarse[i].Cross - fine[i].Cross).magnitude, 1e-5f, "nor turned");
+            }
         }
 
         /// <summary>The package's own view: finer to look at where it was dug, the same to touch, and gone with it.</summary>
@@ -452,7 +304,7 @@ namespace Loam.Tests
         [TestCase(4)]
         public void GroundView_DrawsDugGroundFiner_AndCollidesPlainly(int fineness)
         {
-            using var w = new World();
+            using var w = new DrawnWorld();
             for (var z = 0; z < Size; z++)
             for (var x = 0; x < Size; x++)
             {

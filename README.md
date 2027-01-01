@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.4.2-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.0-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-538%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-773%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -37,6 +37,9 @@ operations and kept in motion by Burst jobs.
 - **Dug ground without squares.** Optionally each dug face is drawn split 2× or 4× along the curve of the surface, with a
   relief of its own kind — crumbs of soil, shears of clay, edges of rock — and lit by that shape. Never more than 3 cm
   from what is touched; colliders and grains keep the plain mesh.
+- **Nothing leaps.** A bite, a blast, a heap going in: the ground on the screen moves to its new shape from where it stands,
+  its light with it. What breaks comes up out of the ground, what is gone sinks under it. (With `TerrainRefineJob` and
+  `LoamEase.hlsl` in a shader of your own.)
 - **Dig, scoop, blast, pour.** Tools that break ground up to their own hardness, a shovel scoop with a flat floor,
   spherical and cone-shaped blasts, loose ground poured back in.
 - **Soil that moves.** Granular materials slump when undercut beyond the height they can hold and slide until they
@@ -99,7 +102,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.4.2
+https://github.com/DmitriyBagrov92/loam.git#v0.5.0
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -107,12 +110,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.4.2"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.0"
   }
 }
 ```
 
-Pin a tag (`#v0.4.2`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.5.0`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -276,6 +279,55 @@ Only what was dug is split; an untouched meadow keeps its mesh. A host with its 
 after `SurfaceNetsJob`, with a level per chunk (4 near the player, 2 farther, 1 beyond), draws its output and goes on
 cooking colliders from the coarse meshes. `ReliefTable` is worked out once: keep it for the whole run.
 
+### Ground that changes without a leap
+
+Give `TerrainRefineJob` the meshes it made last, and a rebuilt chunk carries on what is on the screen:
+
+```csharp
+_drawn = Mesh.AcquireReadOnlyMeshData(onScreen);           // what these chunks and those round them are drawn with now
+_job = new TerrainRefineJob
+{
+    // … as before, and:
+    Drawn = _drawn,
+    DrawnAround = around,                                  // per chunk × 27: which of `onScreen` is that neighbour's, -1: nothing known
+    Now = TerrainEase.Clock,
+    Density = grid.NativeDensity, Material = grid.NativeMaterial, Loose = grid.NativeLoose,
+    Whole = whole,                                         // per chunk: how many of its indices draw the ground that is
+}.Schedule(count, 1);
+```
+
+Two skins are drawn for a moment: the ground as it is, and the ground as it was, on its way under it. What is seen is whichever is
+in front, so nothing has to match. Once `TerrainRefineJob.GoneSeconds` have passed, cut the sub mesh down to `Whole` indices.
+
+Three things to keep to:
+
+- **Apply the meshes with `MeshUpdateFlags.DontValidateIndices`.** Behind the triangles the index buffer holds what the job knows this
+  ground again by, and those numbers are no indices: Unity throws at them unless told not to look.
+- **Mesh all the chunks that a change reaches first, then draw them.** A chunk's mesh holds the cells before it too, and those are its
+  neighbours'. One drawn before they are meshed is drawn just as the mesher made it: draw it once more when they are.
+- **The clock starts anew with a scene.** If your ground outlives the scene it was made in, draw all of it once after the load with
+  nothing known (`TerrainEaseHistory.NoneAround`), or give `Now` and `_LoamNow` a clock of your own that goes on.
+
+A chunk that is no longer split (the robot walks away) is drawn in fours for a while, until its faces have come to rest. `Turning`
+(may be left out) says of how many that is so: draw such a chunk once more after `TerrainRefineJob.TurnedSeconds`, and they are two
+triangles each again. Only faces bent over a sharp edge stay in fours; those are not counted.
+
+Your shader draws each vertex on its way. Include `Packages/dev.loam.ground/Runtime/Shaders/LoamEase.hlsl` after URP's `Core.hlsl`,
+in every pass — a shadow that is there already lies on the ground as a dark blot — and set `_LoamNow` to `TerrainEase.Clock` once
+a frame:
+
+```hlsl
+float3 posWS = LoamEasedPositionWS(input.positionOS.xyz, input.easeFrom);   // TEXCOORD2
+float back = LoamEaseStandsBack(input.normalOS);
+output.positionCS = TransformWorldToHClip(LoamEaseStoodBack(posWS, back));
+output.normalWS = TransformObjectToWorldNormal(LoamEasedNormalOS(input.normalOS, input.easeLook, LoamEaseLookLeft(input.easeFrom)));
+```
+
+The length of a vertex's normal says whether its face has just come or is going: normalise it wherever you light with it.
+
+For grains: `ComeUp(first, count)` after adding what broke out of the ground, `PourOut` for what pours out of a mouth nobody sees,
+`SettleWithin` instead of `AbsorbWithin` where a scoop bites.
+
 ### Boxes and bodies
 
 `VoxelGrid.SetSolids` takes up to 64 `SolidBox`es: things lying in the field that are not ground. Grains land on a box,
@@ -322,10 +374,11 @@ directional light and a camera.
 | `GroundPalette`, `GroundMaterial` | Material definitions: hardness, colour, granular, angle of repose, cohesion. |
 | `SurfaceNetsJob`, `SurfaceNetsMesher` | Chunk meshing (Burst into `Mesh.MeshData`, and a managed twin), with material weights and looseness per vertex. |
 | `SurfaceRelax`, `TerrainSurface`, `TerrainDetail`, `TerrainEase` | Surface smoothing, height queries, fine relief, eased rebuilds. |
-| `TerrainRefineJob`, `GroundRelief`, `ReliefTable` | Dug ground drawn finer than it is touched, with a relief by its kind. |
+| `TerrainRefineJob`, `GroundRelief`, `ReliefTable` | Dug ground drawn finer than it is touched, with a relief by its kind, carrying on what is on the screen. |
+| `LoamEase.hlsl` | The same way in a host's shaders: where a vertex is, how far back it stands, its light. |
 | `VoxelEditor` | `DigSphere`, `Scoop`, `Blast`, `Deposit`, `DepositAtRepose`, `SetStable`. |
 | `SoilSimulation` | Slumping and sliding; ground under lying grains held; `ActivateAround`, `ActivateDisturbed`, `Capture`/`Restore`, `SpilledUnits`. |
-| `GranularSolver`, `ClumpSettings`, `StepReach` | Grains and lumps; `Step`, or `BeginStep` and `EndStep` with a frame drawn in between (`StepReach`: how long that step is); `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
+| `GranularSolver`, `ClumpSettings`, `StepReach` | Grains and lumps; `Step`, or `BeginStep` and `EndStep` with a frame drawn in between (`StepReach`: how long that step is); `EmitVolume`, `AddLump`, `Coat`, `SetFracture`, `Capture`/`Restore`; seen coming and going (`ComeUp`, `PourOut`, `SettleWithin`); the capsule (`CapsuleA/B/Radius`); where the drawn ground is (`NearestSurface(s)`, `InGround`, `GroundBelow`). |
 | `SolidBox` | A box in the field that is not ground: grains land on it, ride its moving top, are squeezed out from under it. |
 | `LiveGround` | Grid, soil and grains together: `Step`, `Dig`, `Blast`, `Capture`, `Restore`, `DepositsAtRepose`, `GrainsHoldGround`. |
 | `IslandFinder` | Ground cut off from the rest after an edit; crust standing free cracked off (`Cracked`). |
@@ -334,6 +387,34 @@ directional light and a camera.
 | `GrainView` + `Loam/Grain` | Instanced grains coloured by material, flattened as they go in. |
 
 ## Performance
+
+0.5.0 against 0.4.2, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians). What a change costs: the
+chunks it reaches meshed and drawn anew on all threads, split 4× —
+
+| Work | 0.4.2 | 0.5.0 | |
+|---|---:|---:|---:|
+| Bites out of the floor | 0.43 ms | 0.27 ms | ×0.62 |
+| A wall is dug into | 0.92 ms | 0.48 ms | ×0.52 |
+| Drilling | 0.37 ms | 0.23 ms | ×0.61 |
+| Blasts | 0.82 ms | 0.74 ms | ×0.90 |
+| A heap grows | 0.48 ms | 0.39 ms | ×0.82 |
+| A pit is filled | 0.61 ms | 0.47 ms | ×0.77 |
+| A roof falls in | 0.86 ms | 0.38 ms | ×0.44 |
+| Blocks fall out | 0.45 ms | 0.38 ms | ×0.85 |
+
+Split 2× it is ×0.51–0.92 of 0.4.2, not split ×0.57–0.90. Meshing alone (`SurfaceNetsJob`) takes half the time, for the same mesh to
+the last bit. With `TerrainRefineJob` the 0.5.0 numbers hold what 0.4.2 did not do at all: knowing each face again and carrying it on.
+
+The grains' step costs the workers what it did (×1.01–1.04). Ending it, which the main thread does, holds more than before — the ground a
+grain lies on, its turning and what it is carried by are drawn at the frame's own time as well:
+
+| `EndStep`, grains | 0.4.2 | 0.5.0 | |
+|---|---:|---:|---:|
+| Digging, 483 | 0.013 ms | 0.011 ms | ×0.85 |
+| A poured heap, 3,707 | 0.044 ms | 0.047 ms | ×1.07 |
+| A blast, 5,540 | 0.062 ms | 0.065 ms | ×1.05 |
+
+### 0.4.2 against 0.4.1
 
 0.4.2 against 0.4.1, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians of 240 steps at once
 and of 96 in two halves with 5 ms of other work in between):
@@ -402,7 +483,8 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 - The grid has a fixed size, set at creation.
 - Meshes carry weights for the first eight materials.
-- `GroundView` and `GrainView` are deliberately plain; texturing, grass, wetness and mesh easing are left to the host.
+- `GroundView` and `GrainView` are deliberately plain; texturing, grass, wetness and ground that eases to its new shape are left to
+  the host (`TerrainRefineJob` and `LoamEase.hlsl` do the last).
 - The included shaders target URP (Forward).
 - A lump is at most 0.44 of a cell across. Lumps too large for the neighbour search skip grain–grain contacts until
   they land and break.
@@ -417,7 +499,7 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-538 EditMode tests in `Tests/Editor`, covering:
+773 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -446,6 +528,14 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 - **Faces** (`FoldedFaceTests`) — rays falling on craters, heaps and crusts meet every face from the front; flat ground on
   a layer of grid corners seen slanting from every side shows no slit; small bumps seen from low show no gap under
   their lips; the relief keeps each vertex in its cell.
+- **Nothing leaps** (`StillGroundTests`, `CarriedOnTests`, `ComingAndGoingTests`) — eight kinds of digging, blasting and pouring
+  watched along lines of sight: no picture of the ground differs from the one before by more than it has moved on its way; ground
+  drawn before is, in the end, drawn as if for the first time, to the last bit; what is no more ends under the rest; grains
+  come, go and settle without one being there, or gone, from one frame to the next, in uneven frames too.
+- **Part by part** (`PartByPartTests`) — chunks drawn one by one, before those round them, or after the ground between them was dug:
+  each is all there, and once all are, they are as if drawn at once.
+- **The same mesh, sooner** (`PlainSurfaceTests`, `SoilMeshingTests`) — the surface and its relief held against the plain sums, to the
+  last bit, on hills, crusts, specks, bubbles and noise; what a bite does not reach is copied.
 - **Drawn finer** (`TerrainRefineTests`) — softer kinks and light that matches the shape on a pit, a wall and a crater; no
   gap between chunks, between levels or while easing; never farther than 3 cm; no turned faces; untouched ground as it was.
 - **Boxes and bodies** (`SolidBoxTests`, `CapsuleGrainTests`) — grains land on a box, ride its moving top, are squeezed

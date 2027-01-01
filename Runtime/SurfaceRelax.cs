@@ -1,4 +1,5 @@
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 
 namespace Loam
@@ -12,6 +13,12 @@ namespace Loam
     /// ground stays where it is, and the voxels (gameplay, volumes, turf) are untouched.
     /// Deterministic per cell: chunks compute a padded region, so the seams between chunks stay closed.
     /// The cells of the field's outer ring are pinned to the field boundary (see <see cref="BorderVertex"/>).
+    /// <para>
+    /// A chunk's region is some 24 000 cells and the surface crosses a few hundred of them: which, is told a row of cells at a
+    /// time, a bit a sample (<see cref="Sheet"/>), and what follows works on those alone, four numbers at a time and without
+    /// asking where nothing is to be asked (a neighbour that is not there has a stand-in that adds nothing). The sums are
+    /// the plain ones in their plain order: to the last bit what they come to cell by cell (Loam's tests hold them to that), in half the time.
+    /// </para>
     /// </summary>
     public static class SurfaceRelax
     {
@@ -59,32 +66,31 @@ namespace Loam
         /// a crater's freshly settled floor went in and out of it every physics step. The sides held are packed into w
         /// (<see cref="Hold"/>).
         /// </summary>
-        private static int Holds(NativeArray<int> slot, NativeArray<int> neighbours, NativeList<float3> normals, int v, int3 l, int ps,
-            out float3 lo, out float3 hi)
+        private static unsafe int Holds(in Region g, in Row row, int v, out float4 lo, out float4 hi, out int count)
         {
-            lo = -Slack;
-            hi = 1f + Slack;
+            lo = new float4(-Slack, -Slack, -Slack, 0f);
+            hi = new float4(1f + Slack, 1f + Slack, 1f + Slack, 0f);
+            count = 0;
             var code = 0;
-            var i = (l.y * ps + l.z) * ps + l.x;
+            var x = g.Across[v];
+            var normal = g.Normals[v];
+            var near = g.Near + v * 6;
             for (var j = 0; j < 6; j++)
             {
-                var o = neighbours[v * 6 + j];
-                var held = 0;
-                if (o >= 0)
+                var o = near[j];
+                int held;
+                if (o < g.Count)
                 {
-                    var dot = math.dot(normals[v], normals[o]);
+                    var dot = math.csum(normal * g.Normals[o]);
+                    if (dot < Opposed) near[j] = g.Count + j; // (not smoothed toward the other side)
+                    else count++;
                     if (dot >= Apart) continue;
-                    if (dot < Opposed) neighbours[v * 6 + j] = -1; // (not smoothed toward the other side)
                     held = 1;
                 }
                 else
                 {
-                    var axis = j >> 1;
-                    var step = (j & 1) == 0 ? -2 : 2;
-                    var at = l[axis] + step;
-                    if (at < 0 || at >= ps) continue;
-                    var far = slot[i + step * (axis == 0 ? 1 : axis == 1 ? ps * ps : ps)];
-                    if (far < 0 || math.dot(normals[v], normals[far]) >= Opposed) continue;
+                    var far = g.TwoOff(row, x, j);
+                    if (far < 0 || math.csum(normal * g.Normals[far]) >= Opposed) continue;
                     held = 2;
                 }
 
@@ -111,63 +117,57 @@ namespace Loam
 
         /// <summary>
         /// Which vertices are on a speck (<see cref="Speck"/>): a piece of the surface — vertices the mesh joins
-        /// (<paramref name="joined"/>) — of at most <see cref="Speck"/> vertices, all inside the region (one that reaches
+        /// (<see cref="Joined"/>) — of at most <see cref="Speck"/> vertices, all inside the region (one that reaches
         /// its edge is not seen whole here; a speck never does: the region reaches <see cref="Iterations"/> cells round
-        /// the chunk's, so every chunk that draws a vertex of it sees it whole and leaves it out alike).
+        /// the chunk's, so every chunk that draws a vertex of it sees it whole and leaves it out alike). Each vertex's
+        /// piece (<paramref name="piece"/>, given with the region's edge marked <see cref="Whole"/>) is followed only until
+        /// it is known for no speck: past that many vertices, or at one already known for none.
         /// </summary>
-        private static NativeArray<bool> Specks(NativeArray<int> neighbours, NativeArray<byte> joined, NativeList<int3> cells, int ps)
+        private static unsafe void Specks(in Region g, byte* piece)
         {
-            var n = cells.Length;
-            var specks = new NativeArray<bool>(n, Allocator.Temp);
-            var seen = new NativeArray<bool>(n, Allocator.Temp);
-            var piece = new NativeList<int>(64, Allocator.Temp);
-            for (var s = 0; s < n; s++)
+            var found = stackalloc int[Speck + 1];
+            for (var s = 0; s < g.Count; s++)
             {
-                if (seen[s]) continue;
-                seen[s] = true;
-                piece.Clear();
-                piece.Add(s);
-                var cut = false;
-                for (var h = 0; h < piece.Length; h++)
+                if (piece[s] != Unseen) continue;
+                var n = 1;
+                found[0] = s;
+                piece[s] = Seen;
+                var whole = false;
+                for (var h = 0; h < n && !whole; h++)
                 {
-                    var v = piece[h];
-                    var l = cells[v];
-                    if (math.any(l == 0) || math.any(l == ps - 1)) cut = true;
-                    for (var j = 0; j < 6; j++)
+                    var near = g.Near + found[h] * 6;
+                    var joined = Joined(g.Corners[found[h]]);
+                    for (var j = 0; j < 6 && !whole; j++)
                     {
-                        if ((joined[v] & (1 << j)) == 0) continue;
-                        var o = neighbours[v * 6 + j];
-                        if (seen[o]) continue;
-                        seen[o] = true;
-                        piece.Add(o);
+                        var o = near[j];
+                        if ((joined & (1 << j)) == 0 || o >= g.Count || piece[o] == Seen) continue;
+                        whole = piece[o] == Whole || n > Speck;
+                        if (whole) continue;
+                        found[n++] = o;
+                        piece[o] = Seen;
                     }
                 }
 
-                if (!cut && piece.Length <= Speck)
-                    for (var h = 0; h < piece.Length; h++)
-                        specks[piece[h]] = true;
+                var all = whole || n > Speck ? Whole : Lone;
+                for (var h = 0; h < n; h++) piece[found[h]] = all;
             }
-
-            seen.Dispose();
-            piece.Dispose();
-            return specks;
         }
+
+        /// <summary>What <see cref="Specks"/> knows of a vertex: nothing yet; it is being followed; it is of a piece that is drawn; of a speck.</summary>
+        private const byte Unseen = 0, Seen = 1, Whole = 2, Lone = 3;
 
         /// <summary>
         /// Whether the mesh joins the vertex of a cell (<paramref name="corners"/>: which of its eight corners are solid) to
-        /// the one beside it across its side <paramref name="j"/> (−x, +x, −y, +y, −z, +z): a quad does where an edge of the
+        /// the one beside it across each of its sides (bits 0–5: −x, +x, −y, +y, −z, +z): a quad does where an edge of the
         /// face between them crosses the iso level — its four corners not all on one side of it. Where they are, the two lie on two sheets of the surface (a
         /// speck of ground and the crater wall a cell off, the two sides of a crack or of a thin wall): the pieces of the
         /// surface are made of joined vertices (<see cref="Specks"/>).
         /// </summary>
-        private static bool Joined(int corners, int j)
-        {
-            var axis = j >> 1;
-            var side = axis == 0 ? 0x55 : axis == 1 ? 0x33 : 0x0F; // (the corners of the cell's low face across the axis)
-            if ((j & 1) != 0) side <<= 1 << axis; // (its high face)
-            var face = corners & side;
-            return face != 0 && face != side;
-        }
+        private static int Joined(int corners) =>
+            Mixed(corners, 0x55) | (Mixed(corners, 0xAA) << 1) | (Mixed(corners, 0x33) << 2) | (Mixed(corners, 0xCC) << 3) | (Mixed(corners, 0x0F) << 4) | (Mixed(corners, 0xF0) << 5);
+
+        /// <summary>1 if the corners of a cell's face (<paramref name="face"/>) are not all alike.</summary>
+        private static int Mixed(int corners, int face) => (corners & face) != 0 && (corners & face) != face ? 1 : 0;
 
         /// <summary>
         /// A vertex of cell <paramref name="c"/> (<paramref name="p"/>, grid units) moved off its relaxed place — by
@@ -191,18 +191,85 @@ namespace Loam
             return c + q;
         }
 
-        /// <summary>Whether the samples x0 … x1 of four rows are all ground, or all air.</summary>
-        private static bool Plain(NativeArray<byte> density, int r00, int r10, int r01, int r11, int x0, int x1)
+        // ---------------------------------------------------------------- a region's cells
+
+        /// <summary>A cell the surface crosses and draws a vertex in.</summary>
+        internal struct Drawn
         {
-            int all = 255, any = 0;
-            for (var x = x0; x <= x1; x++)
+            /// <summary>Its vertex, as <see cref="Vertices"/> gives it: xyz from the cell's minimum corner, w = 1 + the sides of thin ground it is held on.</summary>
+            public float4 Vertex;
+            /// <summary>Which it is, from the cell c0 − 1.</summary>
+            public int3 Cell;
+            /// <summary>Which of its corners are ground (x in bit 0 of a corner's number, y in bit 1, z in bit 2).</summary>
+            public int Corners;
+        }
+
+        /// <summary>A row of cells along x with a vertex in it: its first vertex, where it lies, and how many cells off the chunk's own.</summary>
+        private unsafe struct Row
+        {
+            public int First, Y, Z, Off;
+            /// <summary>Which of its cells the surface crosses, a bit each.</summary>
+            public ulong* Crossed;
+        }
+
+        /// <summary>The vertices of a region: numbered as their cells come, along x first, then z, then y.</summary>
+        private unsafe struct Region
+        {
+            /// <summary>Vertices; cells along a side; words of bits a row of them; and words and cells from a row to the one a cell farther along y.</summary>
+            public int Count, Side, Words, WordsUp, CellsUp;
+            /// <summary>Per vertex: its cell's x in the region, which of its corners are ground, its normal (w = 0), and the vertices beside it (−x, +x, −y, +y, −z, +z; none: <see cref="Count"/> + which side).</summary>
+            public int* Across;
+            public byte* Corners;
+            public float4* Normals;
+            public int* Near;
+            /// <summary>Per cell the surface crosses: its vertex.</summary>
+            public int* Slot;
+
+            public static bool Has(ulong* row, int x) => ((row[x >> 6] >> (x & 63)) & 1) != 0;
+
+            /// <summary>How many of a row's vertices lie before its cell <paramref name="x"/>.</summary>
+            public static int Before(ulong* row, int x)
             {
-                int a = density[r00 + x], b = density[r10 + x], c = density[r01 + x], d = density[r11 + x];
-                all &= a & b & c & d;
-                any |= a | b | c | d;
+                var n = 0;
+                for (; x > 63; x -= 64) n += math.countbits(*row++);
+                return n + math.countbits(*row & ((1UL << x) - 1));
             }
 
-            return (all & 128) != 0 || (any & 128) == 0; // (VoxelGrid.Iso is 128: the top bit says which)
+            /// <summary>The vertex two cells off across side <paramref name="j"/>, or -1.</summary>
+            public int TwoOff(in Row row, int x, int j)
+            {
+                var step = (j & 1) == 0 ? -2 : 2;
+                var slots = Slot + row.Y * CellsUp + row.Z * Side;
+                if (j > 3) return Has(row.Crossed + step * Words, x) ? slots[step * Side + x] : -1;
+                if (j > 1) return Has(row.Crossed + step * WordsUp, x) ? slots[step * CellsUp + x] : -1;
+                return (uint)(x + step) < (uint)Side && Has(row.Crossed, x + step) ? slots[x + step] : -1;
+            }
+        }
+
+        /// <summary>Which of <paramref name="n"/> samples are ground, into the bits of a row from <paramref name="at"/> on.</summary>
+        private static unsafe void Ground(byte* samples, int n, ulong* row, int at)
+        {
+            var i = 0;
+            for (; i + 8 <= n; i += 8) Put(row, at + i, Eight(samples + i));
+            if (i == n) return;
+            if (n >= 8) Put(row, at + n - 8, Eight(samples + n - 8)); // (some of them once more)
+            else for (; i < n; i++) row[(at + i) >> 6] |= (ulong)(samples[i] >> 7) << ((at + i) & 63);
+        }
+
+        /// <summary>Which of eight samples are ground (<see cref="VoxelGrid.Iso"/> is 128: the top bit says which), a bit each.</summary>
+        internal static unsafe ulong Eight(byte* samples) => ((*(ulong*)samples >> 7) & 0x0101010101010101UL) * 0x0102040810204080UL >> 56;
+
+        private static unsafe void Put(ulong* row, int at, ulong eight)
+        {
+            row[at >> 6] |= eight << (at & 63);
+            if ((at & 63) > 56) row[(at >> 6) + 1] |= eight >> (64 - (at & 63));
+        }
+
+        /// <summary>The bits <paramref name="first"/> … <paramref name="last"/> of a row, in its word <paramref name="w"/>.</summary>
+        private static ulong Between(int first, int last, int w)
+        {
+            int lo = math.clamp(first - 64 * w, 0, 64), hi = math.clamp(last + 1 - 64 * w, 0, 64);
+            return (hi == 64 ? ulong.MaxValue : (1UL << hi) - 1) & ~(lo == 64 ? ulong.MaxValue : (1UL << lo) - 1);
         }
 
         /// <summary>
@@ -211,164 +278,211 @@ namespace Loam
         /// sides of thin ground it is held on: pass it to <see cref="Hold"/>); w = 0 where it has none — no surface crosses
         /// it, or the piece of surface its vertex is on is a speck, not drawn (<see cref="Speck"/>).
         /// </summary>
-        public static void Vertices(NativeArray<byte> density, int sizeX, int sizeY, int sizeZ, int3 c0, int size,
+        public static unsafe void Vertices(NativeArray<byte> density, int sizeX, int sizeY, int sizeZ, int3 c0, int size,
             NativeArray<float4> output)
         {
-            const int k = Iterations;
             var span = size + 1;
-            var ps = span + 2 * k;
+            var into = (float4*)output.GetUnsafePtr();
+            UnsafeUtility.MemClear(into, output.Length * (long)sizeof(float4));
+            var sheet = Sheet(density, sizeX, sizeY, sizeZ, c0, size);
+            for (var i = 0; i < sheet.Length; i++) into[(sheet[i].Cell.y * span + sheet[i].Cell.z) * span + sheet[i].Cell.x] = sheet[i].Vertex;
+            sheet.Dispose();
+        }
+
+        /// <summary>
+        /// The cells among (c0 - 1 .. c0 + size - 1)³ that have a vertex, along x first, then z, then y: what
+        /// <see cref="Vertices"/> says, without the cells that have none. (Allocator.Temp: to be disposed of.)
+        /// </summary>
+        internal static unsafe NativeList<Drawn> Sheet(NativeArray<byte> density, int sizeX, int sizeY, int sizeZ, int3 c0, int size)
+        {
+            const int k = Iterations;
+            int ps = size + 1 + 2 * k, side = ps + 1, words = (ps >> 6) + 1; // (a row has one sample more than cells)
             var p0 = c0 - (1 + k);
+            var samples = (byte*)density.GetUnsafeReadOnlyPtr();
+            var layer = sizeZ * sizeX;
 
-            // Sparse: only cells the surface crosses (a sheet a couple of cells thick) take part.
-            var slot = new NativeArray<int>(ps * ps * ps, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            var cells = new NativeList<int3>(4096, Allocator.Temp);
-            var a = new NativeList<float3>(4096, Allocator.Temp);
-            var normals = new NativeList<float3>(4096, Allocator.Temp);
-            var pinned = new NativeList<bool>(4096, Allocator.Temp);
-            var solid = new NativeList<byte>(4096, Allocator.Temp); // (which of its corners are solid)
-            for (var ly = 0; ly < ps; ly++)
-            for (var lz = 0; lz < ps; lz++)
+            // Which samples are ground, a bit each.
+            var solids = new NativeArray<ulong>(side * side * words, Allocator.Temp);
+            var solid = (ulong*)solids.GetUnsafePtr();
+            int x0 = math.max(p0.x, 0), x1 = math.min(p0.x + ps, sizeX - 1);
+            for (var y = math.max(-p0.y, 0); y < side && p0.y + y < sizeY; y++)
+            for (var z = math.max(-p0.z, 0); z < side && p0.z + z < sizeZ; z++)
+                Ground(samples + ((p0.y + y) * sizeZ + p0.z + z) * sizeX + x0, x1 - x0 + 1, solid + (y * side + z) * words, x0 - p0.x);
+
+            // Which cells the surface crosses: their corners are not all alike. Most rows are all ground or all air (under the
+            // ground and over it). Two rows with nothing in them lie round the region: nobody need ask whether it ends.
+            const int rim = 2;
+            var wide = ps + 2 * rim;
+            var crossings = new NativeArray<ulong>(wide * wide * words, Allocator.Temp);
+            var crossed = (ulong*)crossings.GetUnsafePtr();
+            var rowsOf = new NativeArray<Row>(ps * ps + 1, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            var rows = (Row*)rowsOf.GetUnsafePtr();
+            int first = math.max(-p0.x, 0), last = math.min(ps - 1, sizeX - 2 - p0.x); // (the cells of a row that are in the field)
+            int rowCount = 0, n = 0;
+            for (var y = math.max(-p0.y, 0); y < ps && p0.y + y <= sizeY - 2; y++)
+            for (var z = math.max(-p0.z, 0); z < ps && p0.z + z <= sizeZ - 2; z++)
             {
-                // A row of cells along x: each shares its low face's four corners with the cell before it, so a cell
-                // the surface does not cross (most) is told by four samples, not eight.
-                int cy = p0.y + ly, cz = p0.z + lz;
-                var row = (ly * ps + lz) * ps;
-                var inside = cy >= 0 && cz >= 0 && cy <= sizeY - 2 && cz <= sizeZ - 2;
-                int r00 = (cy * sizeZ + cz) * sizeX, r10 = r00 + sizeZ * sizeX, r01 = r00 + sizeX, r11 = r10 + sizeX;
-                var before = -1;
-                // Four rows of samples all ground or all air (most are, under the ground and over it): no surface along it.
-                if (!inside || Plain(density, r00, r10, r01, r11, math.max(p0.x, 0), math.min(p0.x + ps, sizeX - 1)))
+                ulong* a = solid + (y * side + z) * words, b = a + side * words, c = a + words, d = b + words;
+                var row = crossed + ((y + rim) * wide + z + rim) * words;
+                var before = n;
+                for (var w = 0; w < words; w++)
                 {
-                    for (var lx = 0; lx < ps; lx++) slot[row + lx] = -1;
-                    continue;
-                }
-
-                for (var lx = 0; lx < ps; lx++)
-                {
-                    var i = row + lx;
-                    slot[i] = -1;
-                    var cx = p0.x + lx;
-                    if (!inside || cx < 0 || cx > sizeX - 2) continue;
-                    if (before < 0) before = FaceSolid(density, r00, r10, r01, r11, cx);
-                    var after = FaceSolid(density, r00, r10, r01, r11, cx + 1);
-                    var same = before == after && (after == 0 || after == 15);
-                    before = after;
-                    if (same) continue;
-                    var c = new int3(cx, cy, cz);
-                    var raw = Raw(density, sizeX, sizeZ, c, out var normal, out var corners);
-                    if (raw.w == 0f) continue;
-                    var pin = BorderSides(c.x, c.z, sizeX, sizeZ);
-                    slot[i] = cells.Length;
-                    cells.Add(new int3(lx, ly, lz));
-                    a.Add(pin != 0 ? BorderVertex(density, sizeX, sizeY, sizeZ, c, pin, raw.xyz) : raw.xyz);
-                    normals.Add(normal);
-                    pinned.Add(pin != 0);
-                    solid.Add((byte)corners);
-                }
-            }
-
-            var n = cells.Length;
-            var neighbours = new NativeArray<int>(n * 6, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            for (var v = 0; v < n; v++)
-            {
-                var l = cells[v];
-                var i = (l.y * ps + l.z) * ps + l.x;
-                neighbours[v * 6 + 0] = l.x > 0 ? slot[i - 1] : -1;
-                neighbours[v * 6 + 1] = l.x < ps - 1 ? slot[i + 1] : -1;
-                neighbours[v * 6 + 2] = l.y > 0 ? slot[i - ps * ps] : -1;
-                neighbours[v * 6 + 3] = l.y < ps - 1 ? slot[i + ps * ps] : -1;
-                neighbours[v * 6 + 4] = l.z > 0 ? slot[i - ps] : -1;
-                neighbours[v * 6 + 5] = l.z < ps - 1 ? slot[i + ps] : -1;
-            }
-
-            // Which of them the mesh joins it to (a quad has both), and the pieces of the surface they make.
-            var joined = new NativeArray<byte>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            for (var v = 0; v < n; v++)
-            {
-                var m = 0;
-                for (var j = 0; j < 6; j++)
-                    if (neighbours[v * 6 + j] >= 0 && Joined(solid[v], j))
-                        m |= 1 << j;
-                joined[v] = (byte)m;
-            }
-
-            var specks = Specks(neighbours, joined, cells, ps);
-
-            // How many cells off the chunk's own (and the layer before them) each vertex lies: pass it (0 … k − 1) moves only
-            // those within k − 1 − it — what the chunk's own vertices still take from after it (a pass reaches a cell).
-            var off = new NativeArray<byte>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            for (var v = 0; v < n; v++)
-                off[v] = (byte)math.cmax(math.max(math.max(k - cells[v], cells[v] - (k + span - 1)), 0));
-
-            var lows = new NativeArray<float3>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            var highs = new NativeArray<float3>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            var codes = new NativeArray<int>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            for (var v = 0; v < n; v++)
-            {
-                if (off[v] >= k) continue; // (never moved: only read)
-                codes[v] = Holds(slot, neighbours, normals, v, cells[v], ps, out var lo, out var hi);
-                lows[v] = lo;
-                highs[v] = hi;
-            }
-
-
-            var scratch = new NativeArray<float3>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            var pa = a.AsArray();
-            var b = scratch;
-            for (var it = 0; it < k; it++)
-            {
-                var reach = k - 1 - it;
-                for (var v = 0; v < n; v++)
-                {
-                    if (off[v] > reach) continue;
-                    var sum = float3.zero;
-                    var count = 0;
-                    for (var j = 0; j < 6; j++)
+                    ulong any = a[w] | b[w] | c[w] | d[w], all = a[w] & b[w] & c[w] & d[w];
+                    ulong anyNext = any >> 1, allNext = all >> 1;
+                    if (w + 1 < words)
                     {
-                        var o = neighbours[v * 6 + j];
-                        if (o < 0) continue;
-                        sum += Offset(j) + pa[o];
-                        count++;
+                        anyNext |= (a[w + 1] | b[w + 1] | c[w + 1] | d[w + 1]) << 63;
+                        allNext |= (a[w + 1] & b[w + 1] & c[w + 1] & d[w + 1]) << 63;
                     }
 
-                    var p = pa[v];
-                    if (count == 0 || pinned[v]) // the field's rim never moves: the ground outside is built to it
-                    {
-                        b[v] = p;
-                        continue;
-                    }
-
-                    var move = Rate * (sum / count - p);
-                    var outward = math.dot(move, normals[v]);
-                    if (outward > 0f) move -= normals[v] * (outward * (1f - ConcaveShare));
-                    b[v] = math.clamp(p + move, lows[v], highs[v]);
+                    row[w] = (any | anyNext) & ~(all & allNext) & Between(first, last, w);
+                    n += math.countbits(row[w]);
                 }
 
-                (pa, b) = (b, pa);
+                if (n == before) continue;
+                var off = math.max(math.max(k - y, y - (ps - 1 - k)), math.max(k - z, z - (ps - 1 - k)));
+                rows[rowCount++] = new Row { First = before, Y = y, Z = z, Off = math.max(off, 0), Crossed = row };
             }
 
-            for (var i = 0; i < output.Length; i++) output[i] = float4.zero;
-            for (var v = 0; v < n; v++)
+            rows[rowCount].First = n;
+            solids.Dispose();
+            var sheet = new NativeList<Drawn>(math.max(n, 1), Allocator.Temp);
+            if (n > 0)
             {
-                var l = cells[v] - k;
-                if (l.x < 0 || l.y < 0 || l.z < 0 || l.x >= span || l.y >= span || l.z >= span || specks[v]) continue;
-                output[(l.y * span + l.z) * span + l.x] = new float4(pa[v], 1f + codes[v]);
+                // The vertices as Surface Nets puts them.
+                var g = new Region { Count = n, Side = ps, Words = words, WordsUp = wide * words, CellsUp = ps * ps };
+                var slot = new NativeArray<int>(ps * ps * ps, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var across = new NativeArray<int>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var near = new NativeArray<int>(n * 6, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var corners = new NativeArray<byte>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var pieces = new NativeArray<byte>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var pinned = new NativeArray<byte>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var vectors = new NativeArray<float4>(n * 5 + 12, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var codes = new NativeArray<int>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                var shares = new NativeArray<float>(n, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                g.Slot = (int*)slot.GetUnsafePtr();
+                g.Across = (int*)across.GetUnsafePtr();
+                g.Near = (int*)near.GetUnsafePtr();
+                g.Corners = (byte*)corners.GetUnsafePtr();
+                byte* piece = (byte*)pieces.GetUnsafePtr(), pin = (byte*)pinned.GetUnsafePtr();
+                g.Normals = (float4*)vectors.GetUnsafePtr();
+                float4* lows = g.Normals + n, highs = lows + n, from = highs + n, to = from + n + 6;
+                var code = (int*)codes.GetUnsafePtr();
+                var share = (float*)shares.GetUnsafePtr();
+                for (var r = 0; r < rowCount; r++)
+                {
+                    ref var row = ref rows[r];
+                    int cy = p0.y + row.Y, cz = p0.z + row.Z;
+                    var s00 = samples + (cy * sizeZ + cz) * sizeX + p0.x;
+                    byte* s10 = s00 + layer, s01 = s00 + sizeX, s11 = s10 + sizeX;
+                    var slots = g.Slot + row.Y * g.CellsUp + row.Z * ps;
+                    var v = row.First;
+                    for (var w = 0; w < words; w++)
+                    for (var bits = row.Crossed[w]; bits != 0; bits &= bits - 1, v++)
+                    {
+                        var x = (w << 6) + math.tzcnt(bits);
+                        slots[x] = v;
+                        g.Across[v] = x;
+                        g.Corners[v] = (byte)Raw(s00 + x, s10 + x, s01 + x, s11 + x, out from[v], out g.Normals[v]);
+                        var sides = BorderSides(p0.x + x, cz, sizeX, sizeZ);
+                        pin[v] = (byte)sides;
+                        if (sides != 0) from[v] = new float4(BorderVertex(density, sizeX, sizeY, sizeZ, new int3(p0.x + x, cy, cz), sides, from[v].xyz), 0f);
+                    }
+                }
+
+                // Those beside them. One that is not there has a stand-in: a place that, a cell farther on, is nothing.
+                for (var j = 0; j < 6; j++) from[n + j] = to[n + j] = -Offset(j);
+                for (var r = 0; r < rowCount; r++)
+                {
+                    ref var row = ref rows[r];
+                    ulong* under = row.Crossed - g.WordsUp, over = row.Crossed + g.WordsUp, front = row.Crossed - words, behind = row.Crossed + words;
+                    var slots = g.Slot + row.Y * g.CellsUp + row.Z * ps;
+                    for (var v = row.First; v < rows[r + 1].First; v++)
+                    {
+                        var x = g.Across[v];
+                        var beside = g.Near + v * 6;
+                        beside[0] = x > 0 && Region.Has(row.Crossed, x - 1) ? v - 1 : n;
+                        beside[1] = x < ps - 1 && Region.Has(row.Crossed, x + 1) ? v + 1 : n + 1;
+                        beside[2] = Region.Has(under, x) ? slots[x - g.CellsUp] : n + 2;
+                        beside[3] = Region.Has(over, x) ? slots[x + g.CellsUp] : n + 3;
+                        beside[4] = Region.Has(front, x) ? slots[x - ps] : n + 4;
+                        beside[5] = Region.Has(behind, x) ? slots[x + ps] : n + 5;
+                        piece[v] = row.Off >= k || x == 0 || x == ps - 1 ? Whole : Unseen;
+                    }
+                }
+
+                Specks(g, piece);
+
+                // Where each may go. (Those of the region's outermost cells never move: they are only read.)
+                for (var r = 0; r < rowCount; r++)
+                {
+                    ref var row = ref rows[r];
+                    if (row.Off >= k) continue;
+                    for (var v = row.First; v < rows[r + 1].First; v++)
+                    {
+                        if (g.Across[v] == 0 || g.Across[v] == ps - 1) continue;
+                        code[v] = Holds(g, row, v, out lows[v], out highs[v], out var count);
+                        share[v] = math.max(count, 1);
+                        if (count == 0 || pin[v] != 0) lows[v] = highs[v] = from[v]; // (the field's rim never moves: the ground outside is built to it)
+                    }
+                }
+
+                // The passes. What the chunk's own vertices still take from after pass it (a pass reaches a cell) are those within
+                // k − 1 − it cells of them: no others are moved.
+                float4 o0 = Offset(0), o1 = Offset(1), o2 = Offset(2), o3 = Offset(3), o4 = Offset(4), o5 = Offset(5);
+                for (var it = 0; it < k; it++)
+                {
+                    for (var r = 0; r < rowCount; r++)
+                    {
+                        ref var row = ref rows[r];
+                        if (row.Off > k - 1 - it) continue;
+                        int v = row.First + Region.Before(row.Crossed, it + 1), end = row.First + Region.Before(row.Crossed, ps - 1 - it);
+                        for (; v < end; v++)
+                        {
+                            var beside = g.Near + v * 6;
+                            var sum = o0 + from[beside[0]];
+                            sum += o1 + from[beside[1]];
+                            sum += o2 + from[beside[2]];
+                            sum += o3 + from[beside[3]];
+                            sum += o4 + from[beside[4]];
+                            sum += o5 + from[beside[5]];
+                            var p = from[v];
+                            var normal = g.Normals[v];
+                            var move = Rate * (sum / share[v] - p);
+                            var outward = math.max(math.csum(move * normal), 0f);
+                            move -= normal * (outward * (1f - ConcaveShare));
+                            to[v] = math.clamp(p + move, lows[v], highs[v]);
+                        }
+                    }
+
+                    var turned = from;
+                    from = to;
+                    to = turned;
+                }
+
+                for (var r = 0; r < rowCount; r++)
+                {
+                    ref var row = ref rows[r];
+                    if (row.Off > 0) continue;
+                    for (int v = row.First + Region.Before(row.Crossed, k), end = row.First + Region.Before(row.Crossed, ps - k); v < end; v++)
+                        if (piece[v] != Lone)
+                            sheet.AddNoResize(new Drawn { Vertex = new float4(from[v].xyz, 1f + code[v]), Cell = new int3(g.Across[v], row.Y, row.Z) - k, Corners = g.Corners[v] });
+                }
+
+                slot.Dispose();
+                across.Dispose();
+                near.Dispose();
+                corners.Dispose();
+                pieces.Dispose();
+                pinned.Dispose();
+                vectors.Dispose();
+                codes.Dispose();
+                shares.Dispose();
             }
 
-            slot.Dispose();
-            cells.Dispose();
-            a.Dispose();
-            normals.Dispose();
-            pinned.Dispose();
-            neighbours.Dispose();
-            solid.Dispose();
-            off.Dispose();
-            joined.Dispose();
-            specks.Dispose();
-            lows.Dispose();
-            highs.Dispose();
-            codes.Dispose();
-            scratch.Dispose();
+            crossings.Dispose();
+            rowsOf.Dispose();
+            return sheet;
         }
 
         /// <summary>True for the cells of the field's outer ring: their vertices are the mesh's rim (see <see cref="BorderVertex"/>).</summary>
@@ -447,59 +561,44 @@ namespace Loam
             return false;
         }
 
-        /// <summary>The two corners of cell edge <paramref name="e"/> (0-3 along X, 4-7 along Y, 8-11 along Z).</summary>
-        private static void Edge(int e, out int ca, out int cb)
-        {
-            if (e < 4) { ca = e * 2; cb = ca + 1; }                                  // X edges: (0,1)(2,3)(4,5)(6,7)
-            else if (e < 8) { ca = (e - 4) % 2 + ((e - 4) / 2) * 4; cb = ca + 2; }  // Y edges: (0,2)(1,3)(4,6)(5,7)
-            else { ca = e - 8; cb = ca + 4; }                                        // Z edges: (0,4)(1,5)(2,6)(3,7)
-        }
-
-        private static float3 Offset(int j) =>
-            j == 0 ? new float3(-1, 0, 0) : j == 1 ? new float3(1, 0, 0) : j == 2 ? new float3(0, -1, 0)
-            : j == 3 ? new float3(0, 1, 0) : j == 4 ? new float3(0, 0, -1) : new float3(0, 0, 1);
+        private static float4 Offset(int j) =>
+            j == 0 ? new float4(-1, 0, 0, 0) : j == 1 ? new float4(1, 0, 0, 0) : j == 2 ? new float4(0, -1, 0, 0)
+            : j == 3 ? new float4(0, 1, 0, 0) : j == 4 ? new float4(0, 0, -1, 0) : new float4(0, 0, 1, 0);
 
         /// <summary>
-        /// Plain Surface Nets vertex of a cell (average of its edge crossings), w = 0 if the surface misses it; and the
-        /// outward normal (out of the ground) from the cell's corner densities.
+        /// Plain Surface Nets vertex of a cell the surface crosses (average of its edge crossings; its samples: x and x + 1 of
+        /// the rows at y and z, y + 1 and z, y and z + 1, y + 1 and z + 1), the outward normal (out of the ground) from its corner
+        /// densities, both with w = 0; and which of its corners are ground.
         /// </summary>
-        /// <summary>Which of the four samples at x in the rows starting at r00, r10, r01, r11 are solid (bits 0–3).</summary>
-        private static int FaceSolid(NativeArray<byte> density, int r00, int r10, int r01, int r11, int x) =>
-            (density[r00 + x] >= VoxelGrid.Iso ? 1 : 0) | (density[r10 + x] >= VoxelGrid.Iso ? 2 : 0) |
-            (density[r01 + x] >= VoxelGrid.Iso ? 4 : 0) | (density[r11 + x] >= VoxelGrid.Iso ? 8 : 0);
-
-        private static float4 Raw(NativeArray<byte> density, int sizeX, int sizeZ, int3 c, out float3 normal, out int mask)
+        private static unsafe int Raw(byte* s00, byte* s10, byte* s01, byte* s11, out float4 vertex, out float4 normal)
         {
-            normal = float3.zero;
-            mask = 0;
-            var d = new float4x2();
-            for (var k = 0; k < 8; k++)
-            {
-                var v = (float)density[((c.y + ((k >> 1) & 1)) * sizeZ + c.z + ((k >> 2) & 1)) * sizeX + c.x + (k & 1)];
-                d[k >> 2][k & 3] = v;
-                if (v >= VoxelGrid.Iso) mask |= 1 << k;
-            }
+            // The corners: x in bit 0 of their number, y in bit 1, z in bit 2.
+            float4 low = new float4(s00[0], s00[1], s10[0], s10[1]), high = new float4(s01[0], s01[1], s11[0], s11[1]);
+            var corners = (s00[0] >> 7) | (s00[1] >> 7 << 1) | (s10[0] >> 7 << 2) | (s10[1] >> 7 << 3)
+                | (s01[0] >> 7 << 4) | (s01[1] >> 7 << 5) | (s11[0] >> 7 << 6) | (s11[1] >> 7 << 7);
 
-            if (mask == 0 || mask == 255) return float4.zero;
-            var g = float3.zero;
-            for (var k = 0; k < 8; k++) g += (Corner(k) * 2f - 1f) * d[k >> 2][k & 3];
-            normal = math.lengthsq(g) > 1e-6f ? -math.normalize(g) : new float3(0, 1, 0);
-            var sum = float3.zero;
-            var crossings = 0;
-            for (var e = 0; e < 12; e++)
-            {
-                Edge(e, out var ca, out var cb);
-                if (((mask >> ca) & 1) == ((mask >> cb) & 1)) continue;
-                var da = d[ca >> 2][ca & 3];
-                var db = d[cb >> 2][cb & 3];
-                var t = (Threshold - da) / (db - da);
-                sum += math.lerp(Corner(ca), Corner(cb), t);
-                crossings++;
-            }
+            var gx = low.y + low.w + high.y + high.w - (low.x + low.z + high.x + high.z);
+            var gy = low.z + low.w + high.z + high.w - (low.x + low.y + high.x + high.y);
+            var gz = math.csum(high) - math.csum(low);
+            var squared = gx * gx + gy * gy + gz * gz; // (whole numbers: nothing is rounded)
+            normal = squared > 1e-6f ? -(math.rsqrt(squared) * new float4(gx, gy, gz, 0f)) : new float4(0f, 1f, 0f, 0f);
 
-            return new float4(sum / crossings, 1f);
+            // Where the surface crosses the cell's edges along x (corners 0–1, 2–3, 4–5, 6–7), y (0–2, 1–3, 4–6, 5–7) and z
+            // (0–4, 1–5, 2–6, 3–7), how far along each: 0 where it does not.
+            float4 xa = new float4(low.xz, high.xz), xb = new float4(low.yw, high.yw);
+            float4 ya = new float4(low.xy, high.xy), yb = new float4(low.zw, high.zw);
+            bool4 xOn = xa >= VoxelGrid.Iso != xb >= VoxelGrid.Iso, yOn = ya >= VoxelGrid.Iso != yb >= VoxelGrid.Iso, zOn = low >= VoxelGrid.Iso != high >= VoxelGrid.Iso;
+            var tx = math.select(0f, (Threshold - xa) / (xb - xa), xOn);
+            var ty = math.select(0f, (Threshold - ya) / (yb - ya), yOn);
+            var tz = math.select(0f, (Threshold - low) / (high - low), zOn);
+            float4 x1 = math.select(0f, 1f, xOn), y1 = math.select(0f, 1f, yOn), z1 = math.select(0f, 1f, zOn);
+            // Their places summed edge by edge: along its own axis how far, along the others 0 or 1.
+            var px = tx.x + tx.y + tx.z + tx.w + y1.y + y1.w + z1.y + z1.w;
+            var py = x1.y + x1.w + ty.x + ty.y + ty.z + ty.w + z1.z + z1.w;
+            var pz = x1.z + x1.w + y1.z + y1.w + tz.x + tz.y + tz.z + tz.w;
+            var crossings = math.countbits(((corners ^ (corners >> 1)) & 0x55) | (((corners ^ (corners >> 2)) & 0x33) << 8) | (((corners ^ (corners >> 4)) & 0x0F) << 16));
+            vertex = new float4(px, py, pz, 0f) / crossings;
+            return corners;
         }
-
-        private static float3 Corner(int c) => new float3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
     }
 }

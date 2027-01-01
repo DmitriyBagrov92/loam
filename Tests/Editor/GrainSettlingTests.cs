@@ -355,8 +355,11 @@ namespace Loam.Tests
                         continue;
                     }
 
-                    Assert.AreEqual(fullScale[key], inst.Scale, fullScale[key] * 0.01f, $"{scene}: it keeps its size (it does not shrink away)");
+                    if (inst.Melted < 0.85f)
+                        Assert.AreEqual(fullScale[key], inst.Scale, fullScale[key] * 0.01f, $"{scene}: it keeps its size until it is flat (it does not shrink away)");
+                    else Assert.LessOrEqual(inst.Scale, fullScale[key] * 1.01f, $"{scene}: the pat that is left only draws in");
                     if (p.Age < GranularSolver.SettleSeconds * 0.96f) continue;
+                    Assert.Less(inst.Scale, fullScale[key] * 0.1f, $"{scene}: next to nothing of it is left when it is taken away");
                     seen++;
                     Assert.Greater(inst.Melted, 0.95f, $"{scene}: flat at the end");
                     Assert.Less(Vector3.Angle(expected, inst.Ground), 12f, $"{scene}: flattened along the ground's normal ({(Vector3)inst.Ground})");

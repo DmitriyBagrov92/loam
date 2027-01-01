@@ -314,15 +314,15 @@ namespace Loam.Tests
                 {
                     var p = all[i];
                     if (p.Kind != GranularSolver.Mass && p.Kind != GranularSolver.Settle) continue;
-                    var name = (int)p.From.x;
+                    var name = GrainNames.Of(p);
                     if (name == 0 || !names.Add(name))
                     {
                         name = next++;
                         names.Add(name);
-                        p.From = new float3(name, 0, 0);
-                        all[i] = p;
                     }
 
+                    GrainNames.Give(ref p, name);
+                    all[i] = p;
                     var lies = (p.Flags & GranularSolver.FlagAsleep) != 0 || (p.Kind == GranularSolver.Settle && (p.Flags & GranularSolver.FlagLanded) != 0);
                     var still = !lies && p.Kind == GranularSolver.Mass && (p.Flags & GranularSolver.FlagContact) != 0 && math.lengthsq(p.Velocity) < 0.3f * 0.3f;
                     if (!lies && !still) continue;

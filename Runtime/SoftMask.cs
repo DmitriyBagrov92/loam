@@ -10,8 +10,9 @@ namespace Loam
     /// A per-column amount (on/off, or anything between — turf under a sprinkle of soil) on 0.5 m voxel columns, turned into a smooth field at <see cref="Scale"/>× the resolution: each
     /// fine texel is a soft-kernel average of the flags around it, so its 0.5 contour is a rounded curve instead of the
     /// staircase/45° outline a bilinear lookup of the raw flags draws. Only the window around changed columns is redone.
-    /// What is shown (<see cref="Pixels"/>) eases toward that over <see cref="FadeSeconds"/>, so a change (turf torn off by
-    /// a scoop) fades in instead of popping.
+    /// What is shown (<see cref="Pixels"/>) eases toward that, so a change (turf torn off by a scoop) fades in instead of popping:
+    /// slowly while it is seen, which is where a shader takes one for the other, round one half (<see cref="FadeSeconds"/>), and
+    /// quickly on the rest of the way (<see cref="HasteSeconds"/>).
     /// </summary>
     public sealed class SoftMask
     {
@@ -21,15 +22,21 @@ namespace Loam
         /// <summary>Kernel radius in columns (≈ 0.7 m at 0.5 m voxels).</summary>
         public const float Radius = 1.4f;
 
-        /// <summary>Seconds a texel takes to go all the way from on to off.</summary>
-        public const float FadeSeconds = 0.6f;
+        /// <summary>
+        /// The part of the way from off to on in which a shader shows the change. One that asks "more than half there?" with a smoothstep and
+        /// some noise draws the same on nearly all of the rest: at one pace all along, a lawn turned to soil within 0.08 s, some time after the scoop.
+        /// </summary>
+        public const float SeenFrom = 0.42f, SeenTo = 0.57f;
+
+        /// <summary>Seconds a texel takes through the part that is seen, and through all the rest of the way.</summary>
+        public const float FadeSeconds = 0.45f, HasteSeconds = 0.08f;
 
         private readonly int _sx, _sz;
         private readonly byte[] _flags;
         private readonly byte[] _target;
         private int _x0 = int.MaxValue, _z0 = int.MaxValue, _x1 = -1, _z1 = -1;
         private int _ex0 = int.MaxValue, _ez0 = int.MaxValue, _ex1 = -1, _ez1 = -1; // fine texels still easing
-        private float _easeCarry;
+        private float _easeCarry, _hasteCarry;
 
         public SoftMask(int sizeX, int sizeZ, byte initial)
         {
@@ -95,15 +102,17 @@ namespace Loam
         public bool Ease(float dt)
         {
             if (_ex1 < 0) return false;
-            _easeCarry += 255f * dt / FadeSeconds;
-            var step = (int)_easeCarry;
-            if (step < 1) return false;
+            _easeCarry += 255f * (SeenTo - SeenFrom) * dt / FadeSeconds;
+            _hasteCarry += 255f * (1f - SeenTo + SeenFrom) * dt / HasteSeconds;
+            int step = (int)_easeCarry, haste = (int)_hasteCarry;
+            if (step < 1 && haste < 1) return false;
             _easeCarry -= step;
+            _hasteCarry -= haste;
             var moved = 0;
             unsafe
             {
                 fixed (byte* pixels = Pixels, target = _target)
-                    new EaseJob { Pixels = pixels, Target = target, Width = Width, X0 = _ex0, Z0 = _ez0, X1 = _ex1, Z1 = _ez1, Step = step, Moved = &moved }.Run();
+                    new EaseJob { Pixels = pixels, Target = target, Width = Width, X0 = _ex0, Z0 = _ez0, X1 = _ex1, Z1 = _ez1, Step = step, Haste = haste, Moved = &moved }.Run();
             }
 
             var moving = moved != 0;
@@ -111,7 +120,7 @@ namespace Loam
             {
                 _ex0 = _ez0 = int.MaxValue;
                 _ex1 = _ez1 = -1;
-                _easeCarry = 0f;
+                _easeCarry = _hasteCarry = 0f;
             }
 
             return moving;
@@ -159,17 +168,18 @@ namespace Loam
             }
         }
 
-        /// <summary><see cref="Ease"/>'s work: every texel of the easing window a step nearer its target.</summary>
+        /// <summary><see cref="Ease"/>'s work: every texel of the easing window a step nearer its target, a small one where it is seen.</summary>
         [BurstCompile]
         private unsafe struct EaseJob : IJob
         {
             [NativeDisableUnsafePtrRestriction] public byte* Pixels;
             [NativeDisableUnsafePtrRestriction] public byte* Target;
             [NativeDisableUnsafePtrRestriction] public int* Moved;
-            public int Width, X0, Z0, X1, Z1, Step;
+            public int Width, X0, Z0, X1, Z1, Step, Haste;
 
             public void Execute()
             {
+                const int from = (int)(255 * SeenFrom), to = (int)(255 * SeenTo);
                 var moving = 0;
                 for (var fz = Z0; fz <= Z1; fz++)
                 for (var fx = X0; fx <= X1; fx++)
@@ -177,7 +187,10 @@ namespace Loam
                     var i = fz * Width + fx;
                     int shown = Pixels[i], target = Target[i];
                     if (shown == target) continue;
-                    Pixels[i] = (byte)(shown < target ? math.min(target, shown + Step) : math.max(target, shown - Step));
+                    // (Up to where it is seen in haste, and no further within the same step.)
+                    if (shown < target) shown = shown < from ? math.min(from, shown + Haste) : shown < to ? shown + Step : shown + Haste;
+                    else shown = shown > to ? math.max(to, shown - Haste) : shown > from ? shown - Step : shown - Haste;
+                    Pixels[i] = (byte)(Pixels[i] < target ? math.min(target, shown) : math.max(target, shown));
                     moving = 1;
                 }
 

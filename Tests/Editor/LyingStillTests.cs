@@ -104,12 +104,12 @@ namespace Loam.Tests
         private sealed class Host
         {
             public readonly GranularSolver Grains;
-            /// <summary>The frame's time, and how long the step was that this frame shows (s).</summary>
-            public float Time, Stepped;
+            /// <summary>The frame's time, and how far the frame before it lay past the end of its step (s; 0: it did not).</summary>
+            public float Time, WasOver;
             private readonly float[] _frames;
             private readonly StepReach _reach = new StepReach();
             private readonly bool _shy;
-            private float _clock, _step, _last;
+            private float _clock, _over, _last;
             private int _n;
 
             public Host(GranularSolver grains, float[] frames, bool shy = false)
@@ -129,13 +129,12 @@ namespace Loam.Tests
                 if (Grains.Stepping) Grains.EndStep(behind);
                 else Grains.Place(0, behind);
                 Grains.Deposits.Clear();
-                Stepped = _step;
+                WasOver = _over;
+                _over = Mathf.Max(behind, 0f);
                 look?.Invoke(dt);
                 var step = Mathf.Min(_shy ? Mathf.Min(dt, _last) + behind : _reach.Next(dt, -behind), Longest);
                 _last = dt;
-                _step = 0f;
                 if (step < 1e-3f) return dt;
-                _step = step;
                 _clock += step;
                 Grains.BeginStep(step, new float3(8f, 12f, 8f), true);
                 return dt;
@@ -507,10 +506,12 @@ namespace Loam.Tests
                         now[name] = at;
                         if (was.TryGetValue(name, out var before))
                         {
-                            // (Aside and up it goes no faster than a grain that settles, 40 cm a second; down after ground that has sunk, 110.)
+                            // (Aside and up it goes no faster than a grain that settles, 40 cm a second; down after ground that has sunk, 110. A frame past its
+                            // step's end has it go on to what the host said last: if that says something else by then, it goes back that way.)
                             var moved = at - before;
-                            var far = math.max(math.length(moved.xz), moved.y) - 0.4f * host.Stepped;
-                            far = math.max(far, -moved.y - 1.1f * host.Stepped);
+                            var time = dt + 2f * host.WasOver;
+                            var far = math.max(math.length(moved.xz), moved.y) - 0.4f * time;
+                            far = math.max(far, -moved.y - 1.1f * time);
                             looks++;
                             if (far > 0.006f) jumps++;
                             worst = math.max(worst, far);
@@ -615,7 +616,7 @@ namespace Loam.Tests
                     Draw(g);
                 }
 
-                host.Frame(_ =>
+                host.Frame(dt =>
                 {
                     var now = new Dictionary<int, (float, float3)>();
                     for (var i = 0; i < grains.Count; i++)
@@ -627,7 +628,7 @@ namespace Loam.Tests
                         if (!was.TryGetValue(name, out var before)) continue;
                         var less = before.melted - d.Melted;
                         // (One that comes down fast into the ground is lifted out of it, some 25 cm a second.)
-                        var up = math.max(d.Position.y - before.at.y, math.distance(d.Position.xz, before.at.xz)) - 0.3f * host.Stepped;
+                        var up = math.max(d.Position.y - before.at.y, math.distance(d.Position.xz, before.at.xz)) - 0.3f * (dt + 2f * host.WasOver);
                         if (less > 0.02f) back++;
                         if (up > 0.006f) hops++;
                         mostBack = math.max(mostBack, less);

@@ -210,6 +210,9 @@ namespace Loam
             var surface = new NativeArray<float>(g.Surface, Allocator.TempJob);
             var bounds = new NativeArray<float3x2>(n, Allocator.TempJob);
             var dug = new NativeArray<byte>(n, Allocator.TempJob);
+            var whole = new NativeArray<int>(n, Allocator.TempJob);
+            // (No easing here either: nothing is known of what was drawn.)
+            var around = TerrainEaseHistory.NoneAround(n, Allocator.TempJob);
             var data = Mesh.AllocateWritableMeshData(n);
             using (var input = Mesh.AcquireReadOnlyMeshData(_meshes))
             {
@@ -217,7 +220,8 @@ namespace Loam
                 {
                     Input = input, Output = data, ChunkOrigins = origins, Vertex = g.NativeVertex, Intact = intact, Surface = surface, Levels = levels,
                     Reliefs = _reliefs, SizeX = g.SizeX, SizeY = g.SizeY, SizeZ = g.SizeZ, ChunkSize = size, ChunksX = count.x, ChunksY = count.y,
-                    ChunksZ = count.z, VoxelSize = g.VoxelSize, Relief = Relief, Bounds = bounds, Dug = dug,
+                    ChunksZ = count.z, VoxelSize = g.VoxelSize, Relief = Relief, Bounds = bounds, Dug = dug, Whole = whole,
+                    Density = g.NativeDensity, Material = g.NativeMaterial, Loose = g.NativeLoose, Drawn = input, DrawnAround = around, Now = 0f,
                 }.Schedule(n, 1).Complete();
             }
 
@@ -243,6 +247,8 @@ namespace Loam
             surface.Dispose();
             bounds.Dispose();
             dug.Dispose();
+            whole.Dispose();
+            around.Dispose();
         }
 
         private Chunk ChunkAt(Vector3Int key, int size)

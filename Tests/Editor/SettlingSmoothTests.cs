@@ -59,7 +59,7 @@ namespace Loam.Tests
         private struct Seen
         {
             public Vector3 Position;
-            public float Scale, Melted, Fall;
+            public float Size, Melted, Fall; // (how much of its size it is drawn at)
             public quaternion Rotation;
             public byte Kind, Flags;
             public int Units;
@@ -108,7 +108,7 @@ namespace Loam.Tests
                 {
                     var p = all[i];
                     if (p.Kind != GranularSolver.Mass && p.Kind != GranularSolver.Settle) continue;
-                    var name = (int)p.From.x;
+                    var name = GrainNames.Of(p);
                     // A lump that broke is its pieces now: new clods, each with a name of its own.
                     var broke = name > 0 && p.Kind == GranularSolver.Mass && seen.TryGetValue(name, out var before) && before.Units != p.Units;
                     if (name == 0 || broke || !names.Add(name))
@@ -116,15 +116,15 @@ namespace Loam.Tests
                         // A new grain (or a piece of a lump that broke: the lump keeps its name, its pieces get their own).
                         name = next++;
                         names.Add(name);
-                        p.From = new float3(name, 0, 0);
-                        all[i] = p;
                     }
 
+                    GrainNames.Give(ref p, name);
+                    all[i] = p;
                     var inst = solver.Instances[i];
                     var landed = (p.Flags & GranularSolver.FlagLanded) != 0;
                     var at = new Seen
                     {
-                        Position = inst.Position, Scale = inst.Scale, Melted = inst.Melted, Rotation = Unpack(inst.Rotation), Kind = p.Kind, Flags = p.Flags,
+                        Position = inst.Position, Size = inst.Scale / (p.Radius * GranularSolver.DrawScale * GranularSolver.SizeFactor(p.Seed)), Melted = inst.Melted, Rotation = Unpack(inst.Rotation), Kind = p.Kind, Flags = p.Flags,
                         Fall = Mathf.Abs(p.Velocity.y), Units = p.Units,
                         // Lying: asleep, or going into the ground (a settling grain that has landed, or has been landed before).
                         Lay = (p.Flags & GranularSolver.FlagAsleep) != 0 || (p.Kind == GranularSolver.Settle && (landed || inst.Melted > 0f)),
@@ -159,15 +159,16 @@ namespace Loam.Tests
                         }
                     }
 
-                    // Going flat is one way only; and its size does not change at once.
-                    var swell = Mathf.Max(was.Melted - at.Melted, Mathf.Abs(at.Scale - was.Scale) / Mathf.Max(was.Scale, 1e-4f) - 0.03f);
+                    // Going flat is one way only; and a clod keeps its size: only the pat it has become draws in, to nothing, and not at once.
+                    var swell = Mathf.Max(was.Melted - at.Melted, at.Size - was.Size, was.Size - at.Size - 1.55f / (60f * GranularSolver.DrawInSeconds));
+                    if (at.Melted < 0.9f) swell = Mathf.Max(swell, Mathf.Abs(1f - at.Size));
                     if (swell > 0.05f)
                     {
                         watch.Swells++;
                         if (swell > watch.WorstSwell)
                         {
                             watch.WorstSwell = swell;
-                            what = $"was {was.Melted:P0} flat, then {at.Melted:P0}";
+                            what = $"was {was.Melted:P0} flat and {was.Size:P0} of its size, then {at.Melted:P0} and {at.Size:P0}";
                         }
                     }
 

@@ -1,5 +1,101 @@
 # Changelog
 
+## 0.5.0
+
+Ground changes without a leap, and drawing it anew costs less. When a chunk was drawn anew, the finer mesh it is drawn with took
+the curve, the relief and the light of its new shape in that very frame: at every bite the edges and faces of a pit jumped, and
+a pit trembled for as long as somebody dug in it. Now what stands on the screen stays there and moves on from there.
+
+How much of the picture leaps in the frame in which the ground is drawn anew — by more than 4 mm, or its light by more than 3° —,
+in the worst picture of each kind of work (split 4×):
+
+| | place, 0.4.2 | 0.5.0 | light, 0.4.2 | 0.5.0 |
+|---|---:|---:|---:|---:|
+| Bites out of the floor | 1.7 % | 0.00 % | 25 % | 0.00 % |
+| A wall is dug into | 1.8 % | 0.00 % | 17 % | 0.00 % |
+| Drilling | 1.2 % | 0.00 % | 17 % | 0.00 % |
+| Blasts | 69 % | 0.00 % | 29 % | 0.03 % |
+| A heap grows | 3.4 % | 0.01 % | 30 % | 0.00 % |
+| A pit is filled | 16 % | 0.02 % | 48 % | 0.00 % |
+| A roof falls in | 2.1 % | 0.02 % | 20 % | 0.00 % |
+| Blocks fall out | 10 % | 0.00 % | 26 % | 0.00 % |
+
+What a change costs, the chunks it reaches meshed and drawn anew (all threads, as in a built game; medians, by turns in one run):
+
+| | 0.4.2 | 0.5.0 | split 4× | 2× | not split |
+|---|---:|---:|---:|---:|---:|
+| Bites out of the floor | 0.43 ms | 0.27 ms | ×0.62 | ×0.59 | ×0.58 |
+| A wall is dug into | 0.92 ms | 0.48 ms | ×0.52 | ×0.55 | ×0.58 |
+| Drilling | 0.37 ms | 0.23 ms | ×0.61 | ×0.54 | ×0.56 |
+| Blasts | 0.82 ms | 0.74 ms | ×0.90 | ×0.92 | ×0.90 |
+| A heap grows | 0.48 ms | 0.39 ms | ×0.82 | ×0.65 | ×0.63 |
+| A pit is filled | 0.61 ms | 0.47 ms | ×0.77 | ×0.67 | ×0.63 |
+| A roof falls in | 0.86 ms | 0.38 ms | ×0.44 | ×0.51 | ×0.57 |
+| Blocks fall out | 0.45 ms | 0.38 ms | ×0.85 | ×0.73 | ×0.67 |
+
+### Changed: hosts that draw the ground themselves
+
+- **`TerrainRefineJob` carries on what is drawn.** It wants to know what is on the screen — `Drawn`, `DrawnAround` (the meshes it made
+  last, of the chunk and of those round it) and `Now` — and what the grid holds (`Density`, `Material`, `Loose`). Nothing known
+  (`TerrainEaseHistory.NoneAround`): the ground is there at once.
+- **Apply its meshes with `MeshUpdateFlags.DontValidateIndices`.** Behind the triangles the index buffer holds what the ground is known
+  again by, and Unity throws at numbers that are no indices.
+- Ground that is no more is drawn for another `TerrainRefineJob.GoneSeconds` (0.6 s), sinking under the new, behind the indices of the
+  ground that is: `Whole` says how many those are. After that the sub mesh may be cut down to them.
+- **The length of a vertex's normal is a mark** (what has just come, or is going): normalise it before you light with it.
+- Shaders: **`LoamEase.hlsl`** does all of it, in every pass: where a vertex is on its way, how far back it stands, its light.
+  Until now every host wrote its own.
+- `FreshCuts.Expire` is to be called once a frame: a fresh cut gets wet over 0.3 s, and one that makes room for a new one fades
+  (`Times.y`: how much of it is there). 28 are kept, four places are for those that go.
+- A host that turns a grain of ground into a homing piece clears `GranularSolver.FlagPours` (the same bit as `FlagHeave`).
+
+`GroundView` needs none of this.
+
+### Fixed
+
+- **Broken ground stood in the air from one frame to the next.** It takes more room than whole ground, so its clods stand out of a
+  surface that is still whole. `GranularSolver.ComeUp`: they are seen coming out of the ground over 0.3 s. Where they are, and what
+  they touch, is as before.
+- **Clods where a scoop bites blinked out.** `SettleWithin` takes their ground at once, as `AbsorbWithin` does, but they are seen
+  going into the ground. What flies through is left alone.
+- **The thin pat a clod had become was gone from one frame to the next**, a brown spot on clay as wide as a hand. Its edges draw in
+  over the last quarter of a second (`DrawInSeconds`, `Remains`).
+- **What is sucked in vanished in front of the intake.** It gets smaller over the last quarter of its way.
+- **A clod with the ground dug from under it lay for up to 25 ms more**, then it was 5 cm lower. Ages and falls go by the frame's own
+  time, not by the step's.
+- **What goes into the ground trembled in uneven frames**, and so did what lies on something that moves. Since a step runs ahead of its
+  frame (0.4.1) the place of a grain was drawn at the frame's own time, but not the ground it lies on, the way it faces, its turning, nor
+  what carries it. Now all of it is. In frames of 8 and 17 ms by turns, how far off an even way it is drawn at most:
+
+  | | 0.4.2 | 0.5.0 |
+  |---|---:|---:|
+  | Going in while the ground under it rises | 13.3 mm | 0.4 mm |
+  | … sinks | 36.8 mm | 0.3 mm |
+  | … moves aside | 13.4 mm | 2.6 mm |
+  | … tilts | 5.2 mm | 2.3 mm |
+  | Lying on a clod that goes down (mean) | 0.56–1.32 mm | 0.05–0.26 mm |
+  | Turning in the air, 3 and 8 rad/s | 5.8°, 15.5° | 0.1°, 0.2° |
+  | Turning as it is sucked in | 12.5°, 34° | 0.4°, 1.8° |
+- **A chunk drawn before those round it were meshed** was lit by the wrong faces. It is drawn just as the mesher made it until they are.
+- **A `ReliefTable` of fewer than nine reliefs** was read past its end. Kinds of ground past the last one given are smooth.
+- **Turf gave way to soil within 0.08 s**, some time after the scoop. `SoftMask` takes its time where a shader shows the change
+  (`SeenFrom`, `SeenTo`) and hurries on the rest of the way.
+
+### Added
+
+- `GranularSolver.PourOut`: grains that pour out of a mouth nobody sees are drawn growing to their size.
+- `ComeUp`, `SettleWithin`, `Runtime/Shaders/LoamEase.hlsl`, and the marks in `TerrainEase` (`Went`, `Came`, `Phase`, `StandsBack`).
+- `TerrainRefineJob.Turning` and `TurnedSeconds`: a chunk that is no longer split is drawn in fours until its faces have come to rest;
+  these say when it is worth drawing it once more, as two triangles a face.
+
+### Speed
+
+- **Meshing takes half the time** (`SurfaceNetsJob`, ×0.46–0.48 on one thread), to the last bit the same mesh: it works on the cells
+  the surface goes through and on no others.
+- **A face that is as it was is copied.** A bite changes a few faces of a chunk; only those are worked out again.
+- Ending a grains' step, on the main thread, holds more than it did and costs as good as the same: 0.011 ms for 0.013 while digging
+  (483 grains), 0.047 for 0.044 with 3,707 grains, 0.065 for 0.062 with 5,540.
+
 ## 0.4.2
 
 What lies is drawn where it lies, however uneven the frames are. Since 0.4.1 the pieces a blade had levered out trembled by
