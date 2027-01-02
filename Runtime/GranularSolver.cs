@@ -201,6 +201,8 @@ namespace Loam
         public const float DrawInSeconds = 0.25f;
         /// <summary>The longest a settling grain or a crumb past its time may go on falling before it is drawn away anyway.</summary>
         public const float FallSeconds = 6f;
+        /// <summary>The longest step a host makes (below 30 frames a second its grains are slower, not wrong).</summary>
+        private const float LongestStep = 1f / 30f;
         /// <summary>A resting grain this near the ground lies on it (and may give its ground back there), m.</summary>
         private const float TouchSkin = 0.03f;
         /// <summary>A sleeping grain this deep in a solid box wakes (the box came at it), m.</summary>
@@ -407,22 +409,27 @@ namespace Loam
         /// </summary>
         private static void GoWithGround(ref SoilParticle p, float dt)
         {
-            var settles = p.Kind == Settle;
-            var wasRadius = settles ? p.Radius * GrainInstance.Thickness(Melted(GoneFlat(p) - dt)) : 0f;
-            var wasTop = settles ? SettlingCentre(p, wasRadius).y + wasRadius : 0f;
-            var normal = FaceUp(math.normalizesafe(p.Normal, new float3(0, 1, 0)));
-            var target = (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - normal * p.Radius;
-            p.DrawnTo = FollowGround(p.DrawnTo, target, dt);
-            p.DrawnNormal = TurnToward(math.normalizesafe(p.DrawnNormal, normal), normal, NormalTurn * dt);
-            if (!settles) return;
+            Follow(in p, 0f, dt, out var to, out var normal);
+            p.DrawnTo = to;
+            p.DrawnNormal = normal;
+        }
+
+        /// <summary>Where <see cref="GoWithGround"/> brings a grain's ground: in the last <paramref name="dt"/> seconds of the <paramref name="ahead"/> from now on.</summary>
+        private static void Follow(in SoilParticle p, float ahead, float dt, out float3 to, out float3 normal)
+        {
+            var under = FaceUp(math.normalizesafe(p.Normal, new float3(0, 1, 0)));
+            var was = math.normalizesafe(p.DrawnNormal, under);
+            to = FollowGround(p.DrawnTo, (p.Flags & FlagHasTo) != 0 ? p.To : p.Position - under * p.Radius, dt);
+            normal = TurnToward(was, under, NormalTurn * dt);
+            if (p.Kind != Settle) return;
             // What lies on it only ever comes down: its top never rises. (It followed the ground rising under
             // it — its own ground going in, the drawn mesh easing up — and turned with the ground's normal, and
             // each lifted the clods lying on it a few millimetres; they dropped back as it went on going flat,
             // and the clods on a heap fidgeted all the while it went into the ground.) It catches up with the
-            // ground as fast as it goes flat.
-            var radius = SettlingRadius(p);
-            var rise = SettlingCentre(p, radius).y + radius - wasTop;
-            if (rise > 0f) p.DrawnTo.y -= rise;
+            // ground as fast as it goes flat. (How high its top is over the ground: see SettlingCentre.)
+            var flat = GoneFlat(p, ahead);
+            float before = p.Radius * GrainInstance.Thickness(Melted(flat - dt)), after = p.Radius * GrainInstance.Thickness(Melted(flat));
+            to.y -= math.max(to.y + after * (1f + SettleBed * normal.y) - p.DrawnTo.y - before * (1f + SettleBed * was.y), 0f);
         }
 
         /// <summary>
@@ -438,11 +445,13 @@ namespace Loam
             if (ahead == 0f || (p.Flags & FlagLanded) == 0) return;
             if (ahead > 0f)
             {
-                var next = p;
-                next.Age += ahead;
-                GoWithGround(ref next, ahead);
-                to = next.DrawnTo;
-                normal = next.DrawnNormal;
+                // That step is not known yet, only that it will be drawn along a straight line from here to where it ends. So is this, for the longest there is: one that is shorter goes no slower, and
+                // whatever it is the grain is never drawn farther on than it will be a moment later. (Drawn on as fast as it can follow, what had a centimetre to go was there at once, and half the way back in the next frame.)
+                var whole = math.max(step, LongestStep);
+                Follow(in p, whole, whole, out var end, out var turned);
+                var on = math.min(ahead / whole, 1f);
+                to = math.lerp(to, end, on);
+                normal = math.normalize(math.lerp(normal, turned, on));
                 return;
             }
 
@@ -536,9 +545,7 @@ namespace Loam
         /// <summary>Turns a unit vector toward another by at most <paramref name="most"/> radians.</summary>
         private static float3 TurnToward(float3 from, float3 to, float most)
         {
-            var cos = math.clamp(math.dot(from, to), -1f, 1f);
-            var angle = math.acos(cos);
-            if (angle <= most || angle < 1e-5f) return to;
+            if (math.dot(from, to) >= 1f - 0.5f * most * most) return to; // (no farther than that: as good as always, and no arc cosine is asked)
             var axis = math.cross(from, to);
             if (math.lengthsq(axis) < 1e-10f) axis = math.cross(from, math.abs(from.y) < 0.9f ? new float3(0, 1, 0) : new float3(1, 0, 0));
             return math.normalize(math.rotate(quaternion.AxisAngle(math.normalize(axis), most), from));
@@ -565,7 +572,7 @@ namespace Loam
         /// ground becomes rises under it. (At 0.55 it sank into the ground by half its size in its first fifth of a second:
         /// a heap going into the ground went down, out of sight, instead of turning into the ground where it lay.)
         /// </summary>
-        private const float SettleBed = 0.9f; // m: this close to the ground counts as touching it (rest detection)
+        internal const float SettleBed = 0.9f; // m: this close to the ground counts as touching it (rest detection)
 
         /// <summary>Density units carried by a standard grain: ~32 grains per 0.5 m voxel, Ø ≈ 16 cm.</summary>
         public const int UnitsPerGrain = 8;
@@ -1783,7 +1790,7 @@ namespace Loam
         /// <summary>A gap under a grain (m) from which it counts as being in the air.</summary>
         public const float AirGap = 0.03f;
         /// <summary>Half the height of the unit grain mesh: a grain drawn at scale s reaches s · this below its centre.</summary>
-        private const float MeshRadius = 0.45f;
+        internal const float MeshRadius = 0.45f;
 
         /// <summary>
         /// How far above the ground a point is (m): straight down to the surface the grains collide with (the one that is

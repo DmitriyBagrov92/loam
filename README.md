@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.5.1-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.2-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-773%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-825%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -102,7 +102,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.5.1
+https://github.com/DmitriyBagrov92/loam.git#v0.5.2
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -110,12 +110,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.1"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.2"
   }
 }
 ```
 
-Pin a tag (`#v0.5.1`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.5.2`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -266,6 +266,11 @@ is by setting `SoilParticle.To`, `Normal` and `FlagHasTo`. Loam follows those va
 sideways, quickly down — so a clod never jitters when the mesh under it is rebuilt, and never hangs over ground that has
 sunk.
 
+Tell it the ground drawn **straight under it**: cast a ray down, and take the height of the face it hits, as that is drawn now,
+over the grain's own place. While a mesh eases its vertices go aside as well as up and down: the very point that was hit is drawn
+somewhere beside the grain, and at every rebuild it is another one. A face on its way from a wall to a floor, stretched between
+them, says nothing of the height: leave the grain on what it was told before.
+
 ### Drawing dug ground finer
 
 A cell is half a metre in most games, and a pit drawn with faces that size shows squares, most of all in low light. Set
@@ -414,6 +419,9 @@ grain lies on, its turning and what it is carried by are drawn at the frame's ow
 | A poured heap, 3,707 | 0.044 ms | 0.047 ms | ×1.07 |
 | A blast, 5,540 | 0.062 ms | 0.065 ms | ×1.05 |
 
+0.5.2 draws the grains on past their step in ×0.87 of that time (`Place`, 4,900 clods going into the ground, drawn 8 ms on: 0.037 ms in
+0.5.1, 0.032 ms now); all else takes what it took (×0.99–1.01).
+
 ### 0.4.2 against 0.4.1
 
 0.4.2 against 0.4.1, both in one process, taken in turns (in the Editor: Burst, safety checks off; medians of 240 steps at once
@@ -499,7 +507,7 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-773 EditMode tests in `Tests/Editor`, covering:
+825 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -511,6 +519,8 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 - **What lies is drawn still** (`LyingStillTests`, `StepReachTests`) — in even and uneven frames: levered-out pieces, crumbs
   and settling clods do not move while they lie; what flies, bounces and lands is drawn on the way it went and never in the
   ground; no grain is drawn as another after a scoop; how far ahead a step has to reach.
+- **What moves is drawn at the frame's own time** (`EvenlyDrawnTests`) — in frames of 8 to 33 ms: a clod goes with the ground it goes
+  into as evenly as that does, and never comes back; what lies on it is carried down; what flies turns evenly and keeps its size.
 - **Smooth settling** (`SettlingSmoothTests`) — every clod tracked by identity after blasts and poured loads: no hops,
   jerks, swelling back or sudden turns, including when the host's surface normal swings every frame.
 - **Buried grains** (`BuriedGrainTests`) — a grain the ground slid over lifts a thin cover over it, and from under a tall

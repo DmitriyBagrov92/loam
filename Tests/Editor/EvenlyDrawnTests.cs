@@ -128,6 +128,89 @@ namespace Loam.Tests
             Assert.Less(turned.Worst, math.radians(0.4f), report);
         }
 
+        /// <summary>
+        /// The ground under what lies goes on by a little now and then, by less than that could go in one step: it goes there too and stays there, and never comes back. (In a long frame that no step had been begun
+        /// for it was drawn on as fast as it can go. The next step had no more than that little way before it and took all its time for it: a clod was seen nine millimetres farther down, then four up, then down.)
+        /// </summary>
+        [Test]
+        public void WhatHasALittleWayToGo_DoesNotComeBack([Values("sinks", "rises", "goes aside", "tilts")] string ground, [Values(4f, 10f, 20f)] float by, [Values(GranularSolver.Settle, GranularSolver.Spray)] byte kind)
+        {
+            var grains = Grains();
+            grains.AbsorbDelay = new Vector2(0.05f, 0.06f);
+            const int many = 40;
+            for (var i = 0; i < many; i++)
+            {
+                var radius = kind == GranularSolver.Spray ? 0.02f + i * 0.0004f : 0.06f + i * 0.001f;
+                var at = new Vector3(4f + i % 8, Top + radius + 0.03f + i * 0.004f, 4f + i / 8 * 1.5f);
+                grains.Add(at, Vector3.zero, MeshedGround.Clay, kind == GranularSolver.Spray ? kind : GranularSolver.Mass, radius, kind == GranularSolver.Spray ? 0.2f : 30f, 0);
+            }
+
+            // (Some of the long ones come when the grains are ahead by more than a short one, and no step has been begun.)
+            var frames = new Frames(new[] { 8.33f, 8.33f, 16.67f, 8.33f, 25f, 8.33f, 8.33f, 25f, 16.67f, 8.33f, 33.3f, 8.33f, 8.33f, 8.33f, 25f }, grains);
+            const float from = 0.25f, every = 0.1f; // (a quarter of a second after it came to lie it has come down onto the ground)
+            Backs ways = new Backs(), turned = new Backs();
+            for (var f = 0; grains.Count > 0 && frames.Time < 4f; f++)
+            {
+                frames.Next(dt =>
+                {
+                    var all = grains.Particles;
+                    for (var i = 0; i < grains.Count; i++)
+                    {
+                        var p = all[i];
+                        if ((p.Flags & GranularSolver.FlagLanded) == 0) continue;
+                        var name = Mathf.RoundToInt(p.Radius * 1e5f);
+                        var lain = p.Kind == GranularSolver.Settle ? p.Age : GranularSolver.SettleSeconds - (p.Life - p.Age);
+                        if (lain > from)
+                        {
+                            // (It goes flat all the while: with ground that rises its foot goes up and nothing else, with any other its top goes down and nothing else. Its middle does now this, now that.)
+                            var drawn = grains.Instances[i];
+                            var half = drawn.Scale * GranularSolver.MeshRadius * GrainInstance.Thickness(drawn.Melted);
+                            ways.See(name, f, drawn.Position + drawn.Ground * (ground == "rises" ? 0.004f * drawn.Melted - half * GranularSolver.SettleBed : half), dt);
+                            turned.See(name, f, drawn.Ground, dt);
+                        }
+
+                        var times = math.max(math.floor((lain - from) / every), 0f);
+                        p.To = p.Position - new float3(0f, p.Radius, 0f)
+                               + by * 0.001f * (ground switch { "sinks" => new float3(0f, -times, 0f), "rises" => new float3(0f, times - 8f, 0f), "goes aside" => new float3(times, 0f, 0f), _ => float3.zero });
+                        p.Normal = math.normalize(new float3(ground == "tilts" ? math.tan(math.radians(by * 0.25f * times)) : 0f, 1f, 0f));
+                        p.Flags |= GranularSolver.FlagHasTo;
+                        all[i] = p;
+                    }
+                });
+            }
+
+            var report = $"{ways.Looks} looks: back by {ways.Worst * 1000f:F2} mm ({ways.Where}), turned back by {math.degrees(turned.Worst):F2}°; at most {ways.Most * 1000f:F1} mm and {math.degrees(turned.Most):F1}° in a frame";
+            Debug.Log($"[EvenlyDrawn] the ground {ground} by {by} now and then, kind {kind}: {report}");
+            Assert.Greater(ways.Looks, 1000, report);
+            if (ground == "tilts") Assert.Greater(math.degrees(turned.Most), 0.3f, "(it did turn) " + report);
+            else Assert.Greater(ways.Most, 0.001f, "(it did go) " + report);
+            Assert.Less(ways.Worst, 0.0003f, report);
+            Assert.Less(math.degrees(turned.Worst), 0.05f, report);
+        }
+
+        /// <summary>What goes somewhere, frame by frame, and by how much it comes back at most: the lesser of two ways that lead against each other in two frames that follow.</summary>
+        private sealed class Backs
+        {
+            private readonly Dictionary<int, (float3 At, float3 Way, int Frame, int Frames)> _was = new Dictionary<int, (float3, float3, int, int)>();
+            public int Looks;
+            public float Worst, Most;
+            public string Where = "";
+
+            public void See(int name, int frame, float3 at, float dt)
+            {
+                var known = _was.TryGetValue(name, out var was) && was.Frame == frame - 1;
+                var way = known ? at - was.At : float3.zero;
+                _was[name] = (at, way, frame, known ? was.Frames + 1 : 0);
+                Most = math.max(Most, math.length(way));
+                if (!known || was.Frames == 0) return;
+                Looks++;
+                var back = math.min(math.length(way), math.length(was.Way));
+                if (math.dot(way, was.Way) >= 0f || back <= Worst) return;
+                Worst = back;
+                Where = $"{name} in frame {frame} of {dt * 1000f:F1} ms: {was.Way * 1000f}, then {way * 1000f}";
+            }
+        }
+
         // ------------------------------------------------------------------ what lies on it is carried down
 
         /// <summary>

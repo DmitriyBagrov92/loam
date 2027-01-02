@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.2
+
+### Fixed
+
+- **A clod that goes into the ground went a little to and fro in uneven frames.** A long frame can come when the grains are ahead of it
+  by so much that no step has been begun for it: they are drawn on from where the last one brought them. A clod was drawn on as fast as
+  it can follow its ground (1.1 m/s down). One that had a centimetre to go was there at once. The next step had no more than that
+  centimetre before it, and a step is drawn along a straight line, evenly: in the next frame the clod was half the way back. Now it is
+  drawn on along that line from the first, and never farther than it will be a moment later. Back by up to 4 mm before, or by 0.3° where
+  its ground tilted; now not at all.
+
+### Changed
+
+- Drawing the grains on (`Place`, and `EndStep` in a long frame) takes ×0.87 of the time it took in 0.5.1 with 4,900 clods going into the
+  ground; the rest is as fast as it was.
+- README: a host that draws its own surface tells a clod the ground drawn **straight under it**. The very point that a ray down has hit is
+  drawn beside it while the mesh eases, and at every rebuild that is another one: clods told so are sent there and back.
+
 ## 0.5.1
 
 ### Fixed
