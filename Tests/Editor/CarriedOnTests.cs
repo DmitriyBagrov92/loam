@@ -112,6 +112,26 @@ namespace Loam.Tests
             Assert.Greater(leaving, 100, "some of it went");
         }
 
+        /// <summary>
+        /// Two chunks each draw a copy of whatever lies on the seam between them. Both set out from the same place, to the last bit, also where the ground was still on its way from the stroke before: so they
+        /// stay together until the next one. (Each worked out in its own space where such a point was by then. Now and then the two came out a rounding apart, four thousandths of a millimetre, and a point of the
+        /// void showed between them: at 2 mm a pixel in every fifteenth picture of a pit that is being dug.)
+        /// </summary>
+        [Test]
+        public void OnItsWay_TheSeamStaysShut([Values(Biting, Wall, Drilling, Blasts, Heap, Roof, Filled, Blocks)] string what, [Values(4, 1, 0)] int level)
+        {
+            int edges = 0, moving = 0;
+            GoThrough(what, level, (w, _, i) =>
+            {
+                var (open, all, onTheMove, where) = w.Seams();
+                edges += all;
+                moving += onTheMove;
+                Assert.AreEqual(0, open, $"stroke {i}: {open} of {all} edges have a face on one side only, at {where}");
+            });
+            Assert.Greater(edges, 2000, "there are seams");
+            Assert.Greater(moving, 300, "and some of them on the move");
+        }
+
         [Test]
         public void WhatABiteDoesNotReach_IsCopied([Values(Biting, Drilling, Heap)] string what, [Values(4, 2, 1)] int level)
         {

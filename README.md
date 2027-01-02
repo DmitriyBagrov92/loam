@@ -4,10 +4,10 @@ https://github.com/user-attachments/assets/efbb9c09-851f-41c7-a229-65befd8d770f
 
 *A blast in live ground, then the same blast four times slower. Loam 0.3.5 in its own lab scene: no game code.*
 
-[![Version](https://img.shields.io/badge/version-0.5.2-2f6f4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.3-2f6f4f)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/Unity-6000.0%2B-222222?logo=unity)](https://unity.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE.md)
-[![Tests](https://img.shields.io/badge/tests-825%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-849%20passing-brightgreen)](#testing)
 
 Voxel ground you can dig, scoop and blast — and that keeps behaving like ground afterwards. Undercut soil slumps,
 heaps slide to their angle of repose, cut-off pieces break free, and thrown earth flies as grains and lumps, lands on
@@ -102,7 +102,7 @@ comparisons are drawn by the sample.
 **Package Manager** → **+** → **Add package from git URL…**:
 
 ```
-https://github.com/DmitriyBagrov92/loam.git#v0.5.2
+https://github.com/DmitriyBagrov92/loam.git#v0.5.3
 ```
 
 Or add it to `Packages/manifest.json`:
@@ -110,12 +110,12 @@ Or add it to `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.2"
+    "dev.loam.ground": "https://github.com/DmitriyBagrov92/loam.git#v0.5.3"
   }
 }
 ```
 
-Pin a tag (`#v0.5.2`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
+Pin a tag (`#v0.5.3`) so that your project does not change underneath you; see [CHANGELOG.md](CHANGELOG.md) for what
 each version brings.
 
 ## Quick start
@@ -507,7 +507,7 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
 
 ## Testing
 
-825 EditMode tests in `Tests/Editor`, covering:
+849 EditMode tests in `Tests/Editor`, covering:
 
 - **Editing and meshing** — blasts and hardness limits, scoop shape, smooth cuts, chunk borders, easing, projection.
 - **Soil** — heaps settle at their angle of repose, undercut ground slumps, rock does not, cut-off pieces are found;
@@ -542,6 +542,8 @@ ranges overlap (212–230 ms and 212–225 ms; ×1.00 in an earlier run).
   watched along lines of sight: no picture of the ground differs from the one before by more than it has moved on its way; ground
   drawn before is, in the end, drawn as if for the first time, to the last bit; what is no more ends under the rest; grains
   come, go and settle without one being there, or gone, from one frame to the next, in uneven frames too.
+- **Shut seams** (`CarriedOnTests`) — while the ground is still on its way from the stroke before, the two chunks at a border draw every edge
+  they share from the very same points, in eight kinds of work and with the chunks at levels of their own.
 - **Part by part** (`PartByPartTests`) — chunks drawn one by one, before those round them, or after the ground between them was dug:
   each is all there, and once all are, they are as if drawn at once.
 - **The same mesh, sooner** (`PlainSurfaceTests`, `SoilMeshingTests`) — the surface and its relief held against the plain sums, to the

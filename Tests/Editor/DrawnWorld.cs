@@ -251,6 +251,52 @@ namespace Loam.Tests
             }
         }
 
+        /// <summary>
+        /// The edges of the ground that is, along the borders between the chunks (each has a face on either side, one a chunk): how many have one on one side only, as its ends are not the very same two
+        /// points — where they go, where they set out from, and when —, how many there are, and how many of them are on their way. (The world's rim is open: it is left out.)
+        /// </summary>
+        public (int Open, int All, int Moving, string Where) Seams()
+        {
+            var sides = new Dictionary<((uint4, uint3), (uint4, uint3)), int>();
+            for (var k = 0; k < All; k++)
+            {
+                if (_whole[k] == 0) continue;
+                float3 origin = (float3)Origin(k) * Vs;
+                var ends = new (uint4, uint3)[_verts[k].Length];
+                var near = new bool[ends.Length];
+                for (var v = 0; v < ends.Length; v++)
+                {
+                    float3 to = _verts[k][v].Position + origin, cell = to / Vs;
+                    near[v] = math.any(math.abs(cell - math.round(cell / Chunk) * Chunk) <= 1.5f) && math.all(to.xz > 1f) && math.all(to.xz < (Size - 2) * Vs);
+                    var from = _eases[k][v].From;
+                    ends[v] = from.w > TerrainEase.LongAgo ? (math.asuint(new float4(to, from.w)), math.asuint(from.xyz + origin)) : (math.asuint(new float4(to, 0f)), math.asuint(to));
+                }
+
+                var tris = _tris[k];
+                for (var t = 0; t < _whole[k]; t += 3)
+                for (var i = 0; i < 3; i++)
+                {
+                    int a = tris[t + i], b = tris[t + (i + 1) % 3];
+                    if (!near[a] || !near[b] || ends[a].Equals(ends[b])) continue; // (a side drawn coarser: its spare points fall together)
+                    var edge = sides.ContainsKey((ends[b], ends[a])) ? (ends[b], ends[a]) : (ends[a], ends[b]);
+                    sides[edge] = sides.TryGetValue(edge, out var n) ? n + 1 : 1;
+                }
+            }
+
+            int open = 0, moving = 0;
+            var where = "";
+            foreach (var e in sides)
+            {
+                float4 to = math.asfloat(e.Key.Item1.Item1), on = math.asfloat(e.Key.Item2.Item1);
+                float3 from = math.asfloat(e.Key.Item1.Item2);
+                if (to.w != 0f && math.any(from != to.xyz)) moving++;
+                if (e.Value % 2 == 0) continue;
+                if (open++ < 3) where += $"{to.xyz} from {from} since {to.w} … {on.xyz} since {on.w}; ";
+            }
+
+            return (open, sides.Count, moving, where);
+        }
+
         /// <summary>How many faces that are no more are still drawn.</summary>
         public int Leaving
         {

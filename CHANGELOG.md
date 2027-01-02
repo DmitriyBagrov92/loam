@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.3
+
+### Fixed
+
+- **A point of the void was seen now and then on the seam between two chunks while the ground was being dug.** Each of the two draws a copy
+  of what lies on the seam. Where that was still on its way from the stroke before, each worked out in its own space where it was by
+  then, and some of the copies came out a rounding apart (0.004 mm, forty metres from the origin) and set out from there. At 2 mm a pixel
+  the gap was met in every fifteenth picture of a pit that is being dug. Now it is worked out in the grid's space, where the shader does
+  it too: both copies are the same to the last bit (`CarriedOnTests.OnItsWay_TheSeamStaysShut`: 8 to 216 edges stood open after the second
+  stroke, now none). Since 0.5.0; it costs nothing (×1.00).
+
 ## 0.5.2
 
 ### Fixed

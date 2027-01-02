@@ -234,15 +234,20 @@ namespace Loam
             A = v.WeightsA, B = v.WeightsB,
         };
 
-        /// <summary>A vertex as it is drawn now (the shader's own sums).</summary>
-        private Point Drawing(ref Making m, in TerrainVertex v, in TerrainEaseVertex e)
+        /// <summary>
+        /// A vertex as it is drawn now, in the grid's space: the shader's own sums, made where it makes them. (Both ends of its way are put there first. The next chunk has a copy of what lies on the seam: made in
+        /// each chunk's own space, the two came out a rounding apart, set out from there, and now and then a point of the void was seen between them.)
+        /// </summary>
+        /// <param name="origin">Where the vertex's space begins in the grid's.</param>
+        private Point Drawing(ref Making m, in TerrainVertex v, in TerrainEaseVertex e, float3 origin = default)
         {
             var to = Arrived(v);
+            to.At += origin;
             if (e.From.w <= TerrainEase.LongAgo) return to;
             float left = LeftSince(ref m, e.From.w), look = m.LookLeft;
             return to.Toward(new Point
             {
-                At = e.From.xyz, Light = TerrainEase.UnpackNormal(e.Look.Look.zw), Shape = TerrainEase.ShapeOf(e.Look.Look), Loose = TerrainEase.LooseOf(e.Look.Look), A = e.Look.WeightsA, B = e.Look.WeightsB,
+                At = e.From.xyz + origin, Light = TerrainEase.UnpackNormal(e.Look.Look.zw), Shape = TerrainEase.ShapeOf(e.Look.Look), Loose = TerrainEase.LooseOf(e.Look.Look), A = e.Look.WeightsA, B = e.Look.WeightsB,
             }, left, look);
         }
 
@@ -265,8 +270,7 @@ namespace Loam
             var p = was->Points + id;
             if (was->Told[id]) return p;
             was->Told[id] = true;
-            *p = Drawing(ref m, was->Verts[id], was->Eases[id]);
-            p->At += was->Origin;
+            *p = Drawing(ref m, was->Verts[id], was->Eases[id], was->Origin);
             return p;
         }
 
